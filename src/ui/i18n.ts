@@ -4,42 +4,31 @@
 export type Locale = 'en' | 'ru'
 
 const dict = {
-  // pipeline
-  scan: { en: 'Scan page', ru: 'Сканировать' },
-  scanning: { en: 'Scanning…', ru: 'Сканирование…' },
-  rescan: { en: 'Rescan', ru: 'Пересканировать' },
-  extracted: { en: 'Extracted', ru: 'Извлечено' },
-  merges: { en: 'Merges', ru: 'Слияния' },
-  colors: { en: 'Colors', ru: 'Цвета' },
-  typography: { en: 'Typography', ru: 'Типографика' },
-  generateAI: { en: 'Generate with AI', ru: 'Сгенерировать с ИИ' },
-  quick: { en: 'Quick generate', ru: 'Быстрая генерация' },
-  back: { en: 'Back', ru: 'Назад' },
-  apply: { en: 'Apply to file', ru: 'Применить' },
-  applying: { en: 'Applying…', ru: 'Применение…' },
-  copyPrompt: { en: 'Copy prompt', ru: 'Копировать промпт' },
-  parse: { en: 'Parse response', ru: 'Разобрать ответ' },
-  copyDtcg: { en: 'Copy DTCG', ru: 'Копировать DTCG' },
-  done: { en: 'Done', ru: 'Готово' },
-  semantic: { en: 'Semantic', ru: 'Семантика' },
-  primitives: { en: 'Primitives', ru: 'Примитивы' },
-  type: { en: 'Type', ru: 'Шрифты' },
+  // chrome
   settings: { en: 'Settings', ru: 'Настройки' },
+  rescan: { en: 'Start over', ru: 'Заново' },
+  back: { en: 'Back', ru: 'Назад' },
 
   // step rail
   stepScan: { en: 'Scan', ru: 'Скан' },
   stepReview: { en: 'Review', ru: 'Обзор' },
   stepGenerate: { en: 'Generate', ru: 'Генерация' },
-  stepApply: { en: 'Apply', ru: 'Применить' },
+  stepRefine: { en: 'Refine', ru: 'Правка' },
 
-  // landing
+  // 1. scan / landing
   landingTitle: { en: 'Build a design system from this page', ru: 'Дизайн-система из этой страницы' },
   landingBody: {
-    en: 'LintSense scans your colors and typography, clusters near-duplicates, and generates Figma variables and styles.',
-    ru: 'LintSense сканирует цвета и шрифты, объединяет дубликаты и создаёт переменные и стили Figma.',
+    en: 'Scan your colors and typography, cluster near-duplicates, and generate Figma variables and styles with AI.',
+    ru: 'Сканируйте цвета и шрифты, объединяйте дубликаты и создавайте переменные и стили Figma с ИИ.',
   },
   scopePage: { en: 'Whole page', ru: 'Вся страница' },
   scopeSelection: { en: 'Selection', ru: 'Выделение' },
+  wholePageHint: { en: 'Scans every visible layer on the page', ru: 'Сканирует все видимые слои страницы' },
+  selectionEmpty: { en: 'Selection is empty — pick some layers', ru: 'Ничего не выделено — выберите слои' },
+  selectionCount: { en: '{n} layer(s) selected', ru: 'выделено слоёв: {n}' },
+  lastRun: { en: 'Last scan: {c} colors · {t} text', ru: 'Последний скан: цветов {c} · текста {t}' },
+  scan: { en: 'Scan page', ru: 'Сканировать' },
+  scanning: { en: 'Scanning…', ru: 'Сканирование…' },
 
   // empty state
   emptyTitle: { en: 'Nothing to systematize', ru: 'Нечего систематизировать' },
@@ -48,37 +37,83 @@ const dict = {
     ru: 'В этой области не найдено цветов и текста. Выделите слои или просканируйте всю страницу.',
   },
 
-  // counts / summaries
-  textCount: { en: 'text', ru: 'текст' },
-  extractSummary: {
-    en: '{page} · {colors} colors · {type} text · {merges} merges',
-    ru: '{page} · цветов: {colors} · текста: {type} · слияний: {merges}',
-  },
-  systemSummary: {
-    en: '{prim} primitives · {sem} semantic · {text} text',
-    ru: 'примитивов: {prim} · семантика: {sem} · текст: {text}',
-  },
-  doneSummary: {
-    en: 'Created {v} variables, {p} color styles, {t} text styles.',
-    ru: 'Создано: переменных — {v}, цветовых стилей — {p}, текстовых стилей — {t}.',
-  },
-  doneRebound: {
-    en: 'Rebound {c} layer colors and {t} text ranges.',
-    ru: 'Перепривязано: цветов слоёв — {c}, текстовых диапазонов — {t}.',
-  },
+  // 2. review
+  reviewCounts: { en: '{colors} colors · {type} text styles', ru: 'цветов: {colors} · текстовых стилей: {type}' },
+  willProduce: { en: 'Will produce', ru: 'Будет создано' },
+  estimate: { en: '≈ {p} primitives · {s} semantic · {t} text', ru: '≈ примитивов {p} · семантики {s} · текста {t}' },
+  colors: { en: 'Colors', ru: 'Цвета' },
+  typography: { en: 'Typography', ru: 'Типографика' },
+  merges: { en: 'Suggested merges', ru: 'Предлагаемые слияния' },
+  acceptAll: { en: 'All', ru: 'Все' },
+  acceptNone: { en: 'None', ru: 'Никакие' },
   noMerges: { en: 'No near-duplicate tokens found.', ru: 'Дубликатов не найдено.' },
-  pasteHere: { en: "Paste the AI's JSON response here…", ru: 'Вставьте JSON-ответ ИИ…' },
+  instantDraft: { en: 'Instant draft', ru: 'Черновик' },
+  generateAI: { en: 'Generate with AI', ru: 'Сгенерировать с ИИ' },
 
-  // AI step
+  // 3. generate (AI)
+  provider: { en: 'AI provider', ru: 'AI-провайдер' },
+  live: { en: 'Live', ru: 'Активно' },
+  soon: { en: 'Soon', ru: 'Скоро' },
+  'prov_copy-paste': { en: 'Copy-paste', ru: 'Копипаст' },
+  prov_anthropic: { en: 'Anthropic', ru: 'Anthropic' },
+  prov_openai: { en: 'OpenAI', ru: 'OpenAI' },
+  prov_cerebras: { en: 'Cerebras', ru: 'Cerebras' },
+  prov_local: { en: 'Local', ru: 'Локально' },
+  'provd_copy-paste': { en: 'Any AI chat — no key', ru: 'Любой ИИ-чат — без ключа' },
+  provd_anthropic: { en: 'Claude API', ru: 'Claude API' },
+  provd_openai: { en: 'GPT API', ru: 'GPT API' },
+  provd_cerebras: { en: 'Fast inference', ru: 'Быстрый инференс' },
+  provd_local: { en: 'Ollama / LM Studio', ru: 'Ollama / LM Studio' },
   prompt: { en: 'Prompt', ru: 'Промпт' },
-  promptHint: { en: 'Copy into any AI chat, then paste the JSON reply below.', ru: 'Скопируйте в любой ИИ-чат, затем вставьте JSON-ответ ниже.' },
+  promptHint: { en: 'Copy into any AI chat, then paste the JSON reply below.', ru: 'Скопируйте в любой ИИ-чат и вставьте JSON-ответ ниже.' },
+  copyPrompt: { en: 'Copy prompt', ru: 'Копировать промпт' },
+  copied: { en: 'Copied', ru: 'Скопировано' },
+  viewPrompt: { en: 'View prompt', ru: 'Показать промпт' },
+  hidePrompt: { en: 'Hide prompt', ru: 'Скрыть промпт' },
   response: { en: 'Response', ru: 'Ответ' },
+  pasteHere: { en: "Paste the AI's JSON response here…", ru: 'Вставьте JSON-ответ ИИ…' },
+  validateOk: { en: 'Valid system — ready to use', ru: 'Система корректна — можно использовать' },
+  validateErr: { en: '{n} issue(s) to fix', ru: 'нужно исправить: {n}' },
+  useSystem: { en: 'Use system', ru: 'Применить' },
+  soonTitle: { en: 'Coming soon', ru: 'Скоро' },
+  soonBody: {
+    en: 'Direct API generation is on the way. For now, use Copy-paste — it runs with any AI chat, no key needed.',
+    ru: 'Прямая генерация через API скоро появится. Пока используйте Копипаст — он работает с любым ИИ-чатом без ключа.',
+  },
+
+  // 4. refine
+  collPrimitives: { en: 'Primitives', ru: 'Примитивы' },
+  collSemantic: { en: 'Semantic', ru: 'Семантика' },
+  collSemanticSub: { en: '{c} color · {t} text', ru: 'цвет {c} · текст {t}' },
+  hidden: { en: 'hidden collection', ru: 'скрытая коллекция' },
+  visible: { en: 'visible collection', ru: 'видимая коллекция' },
+  semantic: { en: 'Semantic', ru: 'Семантика' },
+  primitives: { en: 'Colors', ru: 'Цвета' },
+  type: { en: 'Type', ru: 'Шрифты' },
+  noSemantic: { en: 'Semantic tokens are turned off in Settings.', ru: 'Семантические токены отключены в настройках.' },
+  primitivesHint: { en: 'Raw color values, named on the Tailwind scale.', ru: 'Сырые значения цветов по шкале Tailwind.' },
+  exportDtcg: { en: 'Export DTCG', ru: 'Экспорт DTCG' },
+  apply: { en: 'Apply to file', ru: 'Применить' },
+  applying: { en: 'Applying…', ru: 'Применение…' },
+  fixIssues: { en: 'Fix {n} naming issue(s) first', ru: 'Сначала исправьте имена: {n}' },
+
+  // 5. done
+  doneTitle: { en: 'Design system applied', ru: 'Дизайн-система применена' },
+  statCollections: { en: 'Collections', ru: 'Коллекции' },
+  statVariables: { en: 'Variables', ru: 'Переменные' },
+  statColorStyles: { en: 'Color styles', ru: 'Цветовые стили' },
+  statTextStyles: { en: 'Text styles', ru: 'Текстовые стили' },
+  statRebound: { en: 'Layers rebound (color · text)', ru: 'Перепривязано (цвет · текст)' },
+  revealVariables: { en: 'Find collections in Variables panel', ru: 'Открыть коллекции в панели переменных' },
+  undoNote: { en: '⌘Z / Ctrl+Z undoes everything this created.', ru: '⌘Z / Ctrl+Z отменяет все изменения.' },
+  errorLog: { en: 'Error log ({n})', ru: 'Журнал ошибок ({n})' },
+  runAgain: { en: 'Run again', ru: 'Запустить снова' },
 
   // settings sheet
   secGeneration: { en: 'Generation', ru: 'Генерация' },
-  secAiProvider: { en: 'AI provider', ru: 'AI-провайдер' },
   secNamingRules: { en: 'Naming rules', ru: 'Правила именования' },
   secPreferences: { en: 'Preferences', ru: 'Предпочтения' },
+  advanced: { en: 'Advanced', ru: 'Дополнительно' },
   colorScale: { en: 'Color scale', ru: 'Цветовая шкала' },
   mergeDeltaELabel: { en: 'Merge ΔE', ru: 'Слияние ΔE' },
   semanticTokens: { en: 'Semantic tokens', ru: 'Семантические токены' },
@@ -88,14 +123,6 @@ const dict = {
     en: 'Rebinds near-matching layer colors and text to the new tokens. A loose ΔE can shift some colors slightly.',
     ru: 'Перепривязывает близкие цвета и текст слоёв к новым токенам. Большой ΔE может слегка сместить цвета.',
   },
-  providerLabel: { en: 'Provider', ru: 'Провайдер' },
-  apiKeyLabel: { en: 'API key', ru: 'API-ключ' },
-  modelLabel: { en: 'Model', ru: 'Модель' },
-  temperatureLabel: { en: 'Temperature', ru: 'Температура' },
-  providerHint: {
-    en: 'Copy-paste runs now — no key needed. Other providers are saved for an upcoming release.',
-    ru: 'Копипаст работает сейчас — ключ не нужен. Остальные провайдеры сохраняются для будущего релиза.',
-  },
   namingRulesPlaceholder: { en: 'e.g. prefix brand colors with “brand-”…', ru: 'напр. добавлять префикс «brand-» к фирменным цветам…' },
   language: { en: 'Language', ru: 'Язык' },
   devMode: { en: 'Developer mode', ru: 'Режим разработчика' },
@@ -103,8 +130,6 @@ const dict = {
   copySettings: { en: 'Copy settings JSON', ru: 'Скопировать настройки (JSON)' },
   scaleTailwind: { en: 'Tailwind 50–950', ru: 'Tailwind 50–950' },
   scaleRadix: { en: 'Radix 1–12 (soon)', ru: 'Radix 1–12 (скоро)' },
-  provCopyPaste: { en: 'Copy-paste', ru: 'Копипаст' },
-  provLocal: { en: 'Local (Ollama)', ru: 'Локально (Ollama)' },
 } as const
 
 export type StringKey = keyof typeof dict

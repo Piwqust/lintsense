@@ -20,7 +20,7 @@ import { hexToOklch } from './color'
 
 // --- color naming -----------------------------------------------------------
 
-function colorFamily(hex: string): string {
+export function colorFamily(hex: string): string {
   const { c, h } = hexToOklch(hex)
   if (c < 0.04) return 'neutral'
   if (h < 20 || h >= 335) return 'pink'
@@ -35,7 +35,7 @@ function colorFamily(hex: string): string {
   return 'violet'
 }
 
-function lightnessStep(hex: string, neutral: boolean): number {
+export function lightnessStep(hex: string, neutral: boolean): number {
   const { l } = hexToOklch(hex)
   if (neutral) {
     if (l >= 0.99) return 0

@@ -1,8 +1,11 @@
 // Pure-logic sanity checks runnable in Node (no figma APIs touched).
-import { deltaE2000, hexToOklch } from '../src/core/color'
+import { contrastRatio, deltaE2000, hexToOklch } from '../src/core/color'
 import { clusterAll } from '../src/core/cluster'
+import { estimateResult } from '../src/core/estimate'
 import { buildHeuristicSystem } from '../src/core/heuristic'
 import { parseSystem } from '../src/core/prompt'
+import { groupByHue, groupPrimitives } from '../src/core/ramp'
+import { validateSystem, validateTokenName } from '../src/core/validate'
 import { toDTCG } from '../src/core/export'
 import type { Inventory } from '../src/shared/types'
 
@@ -128,6 +131,42 @@ const inv: Inventory = {
   const dtcgObj = JSON.parse(dtcg)
   check('DTCG has primitive + semantic groups', !!dtcgObj.primitive && !!dtcgObj.semantic)
   check('DTCG semantic colors use aliases', JSON.stringify(dtcgObj.semantic).includes('{primitive.color.'))
+
+  // --- WCAG contrast (new) ---
+  check('contrast black/white = 21', approx(contrastRatio('#000000', '#ffffff'), 21, 0.1))
+  check('contrast identical = 1', approx(contrastRatio('#777777', '#777777'), 1, 0.001))
+  check('contrast is symmetric', approx(contrastRatio('#2d6cdf', '#ffffff'), contrastRatio('#ffffff', '#2d6cdf')))
+  check('dark text on white passes AA', contrastRatio('#1f2430', '#ffffff') >= 4.5)
+
+  // --- hue grouping (new) ---
+  const hue = groupByHue(inv.colors)
+  check('groupByHue orders neutral before chromatic', hue[0].family === 'neutral')
+  check('groupByHue sorts a ramp light→dark', (() => {
+    const n = hue.find((g) => g.family === 'neutral')!
+    return n.members.every((m, i) => i === 0 || m.step >= n.members[i - 1].step)
+  })())
+  const pg = groupPrimitives(system.colorPrimitives)
+  check('groupPrimitives groups by family prefix', pg.every((g) => g.items.every((p) => p.name.startsWith(g.family))))
+  check('groupPrimitives sorts steps ascending', pg.every((g) => g.items.every((p, i) => {
+    if (i === 0) return true
+    const s = (x: string) => Number((x.match(/\/(\d+)/) ?? [])[1] ?? 0)
+    return s(p.name) >= s(g.items[i - 1].name)
+  })))
+
+  // --- name validation (new) ---
+  check('valid token name passes', validateTokenName('body/md-semibold') === null)
+  check('empty name flagged', validateTokenName('   ') === 'empty')
+  check('spaces flagged', validateTokenName('brand primary') === 'spaces')
+  check('uppercase/bad chars flagged', validateTokenName('Brand_Primary') === 'chars')
+  check('clean system has no issues', validateSystem(system).length === 0)
+  const dupSystem = { ...system, colorPrimitives: system.colorPrimitives.map((p, i) => (i < 2 ? { ...p, name: 'dup/1' } : p)) }
+  check('duplicate primitive names flagged', validateSystem(dupSystem).some((x) => x.kind === 'duplicate'))
+
+  // --- estimate (new) ---
+  const est = estimateResult(inv, groups, true)
+  check('estimate matches built system counts', est.primitives === system.colorPrimitives.length && est.text === system.textTokens.length)
+  const estNoSem = estimateResult(inv, groups, false)
+  check('estimate honors semantic=off', estNoSem.semantic === 0)
 
   console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
   process.exit(failed === 0 ? 0 : 1)

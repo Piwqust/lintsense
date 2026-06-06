@@ -9,6 +9,9 @@ export type UIToPlugin =
   | { type: 'apply'; system: DesignSystem; options?: ApplyOptions }
   | { type: 'load-settings' }
   | { type: 'save-settings'; settings: PluginSettings }
+  | { type: 'get-selection-count' }
+  | { type: 'resize'; width: number; height: number }
+  | { type: 'reveal'; target: 'primitives' | 'semantic' }
   | { type: 'close' }
 
 /** Messages sent from the sandbox (code.ts) -> UI iframe. */
@@ -16,4 +19,5 @@ export type PluginToUI =
   | { type: 'inventory'; inventory: Inventory }
   | { type: 'apply-result'; result: ApplyResult }
   | { type: 'settings'; settings: PluginSettings | null }
+  | { type: 'selection-count'; count: number }
   | { type: 'error'; message: string }

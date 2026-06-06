@@ -8,13 +8,22 @@ import type { PluginToUI, UIToPlugin } from './shared/messages'
 import type { PluginSettings } from './shared/types'
 
 const SETTINGS_KEY = 'lintsense.settings'
+const MIN_W = 360
+const MIN_H = 480
 
 // Fixed dark theme — no themeColors (the UI ships its own palette).
-figma.showUI(__html__, { width: 420, height: 600 })
+figma.showUI(__html__, { width: 420, height: 640 })
 
 function post(message: PluginToUI): void {
   figma.ui.postMessage(message)
 }
+
+function postSelectionCount(): void {
+  post({ type: 'selection-count', count: figma.currentPage.selection.length })
+}
+
+// Keep the Scan step's "Selection" badge live as the user changes selection.
+figma.on('selectionchange', postSelectionCount)
 
 figma.ui.onmessage = async (message: UIToPlugin) => {
   try {
@@ -34,6 +43,21 @@ figma.ui.onmessage = async (message: UIToPlugin) => {
       }
       case 'save-settings':
         await figma.clientStorage.setAsync(SETTINGS_KEY, message.settings)
+        break
+      case 'get-selection-count':
+        postSelectionCount()
+        break
+      case 'resize':
+        figma.ui.resize(Math.max(MIN_W, Math.round(message.width)), Math.max(MIN_H, Math.round(message.height)))
+        break
+      case 'reveal':
+        // Variables/collections aren't canvas nodes, so we can't zoom to them —
+        // point the user at the right panel instead (best-effort).
+        figma.notify(
+          message.target === 'primitives'
+            ? 'Open the Variables panel to see the Primitives collection.'
+            : 'Open the Variables panel to see the Semantic collection.',
+        )
         break
       case 'close':
         figma.closePlugin()

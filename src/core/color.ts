@@ -144,6 +144,26 @@ export function deltaE2000(hex1: string, hex2: string): number {
   )
 }
 
+// --- WCAG contrast ----------------------------------------------------------
+
+/** Relative luminance (WCAG 2.1) of an opaque sRGB hex. */
+export function relativeLuminance(hex: string): number {
+  const { r, g, b } = hexToRgb(hex)
+  const lr = srgbToLinear(r)
+  const lg = srgbToLinear(g)
+  const lb = srgbToLinear(b)
+  return 0.2126 * lr + 0.7152 * lg + 0.0722 * lb
+}
+
+/** WCAG contrast ratio between two opaque hex colors (1..21). */
+export function contrastRatio(hex1: string, hex2: string): number {
+  const l1 = relativeLuminance(hex1)
+  const l2 = relativeLuminance(hex2)
+  const hi = Math.max(l1, l2)
+  const lo = Math.min(l1, l2)
+  return (hi + 0.05) / (lo + 0.05)
+}
+
 function hueAngle(b: number, ap: number): number {
   if (b === 0 && ap === 0) return 0
   let angle = (Math.atan2(b, ap) * 180) / Math.PI

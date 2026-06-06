@@ -32,6 +32,32 @@ export function SparkIcon({ size = 12 }: { size?: number }) {
   )
 }
 
+export function CopyIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="9" y="9" width="11" height="11" rx="2" />
+      <path d="M5 15V5a2 2 0 0 1 2-2h10" />
+    </svg>
+  )
+}
+
+export function CheckIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M20 6 9 17l-5-5" />
+    </svg>
+  )
+}
+
+export function RestartIcon({ size = 15 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+      <path d="M3 3v5h5" />
+    </svg>
+  )
+}
+
 // --- step rail --------------------------------------------------------------
 
 export function StepRail({ steps, current }: { steps: string[]; current: number }) {
@@ -67,9 +93,15 @@ export function Segmented<T extends string>({
   onChange: (v: T) => void
 }) {
   return (
-    <div className="seg">
+    <div className="seg" role="tablist">
       {options.map((o) => (
-        <button key={o.value} className={`seg-item${o.value === value ? ' active' : ''}`} onClick={() => onChange(o.value)}>
+        <button
+          key={o.value}
+          role="tab"
+          aria-selected={o.value === value}
+          className={`seg-item${o.value === value ? ' active' : ''}`}
+          onClick={() => onChange(o.value)}
+        >
           {o.label}
         </button>
       ))}
@@ -77,9 +109,15 @@ export function Segmented<T extends string>({
   )
 }
 
-export function Toggle({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
+export function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label?: string }) {
   return (
-    <button className={`toggle${checked ? ' on' : ''}`} role="switch" aria-checked={checked} onClick={() => onChange(!checked)}>
+    <button
+      className={`toggle${checked ? ' on' : ''}`}
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      onClick={() => onChange(!checked)}
+    >
       <span className="knob" />
     </button>
   )
@@ -112,6 +150,7 @@ export function Field(props: {
   password?: boolean
   readOnly?: boolean
   rows?: number
+  ariaLabel?: string
 }) {
   if (props.rows) {
     return (
@@ -121,6 +160,7 @@ export function Field(props: {
         value={props.value}
         placeholder={props.placeholder}
         readOnly={props.readOnly}
+        aria-label={props.ariaLabel}
         onChange={(e) => props.onChange?.(e.target.value)}
       />
     )
@@ -132,6 +172,7 @@ export function Field(props: {
       value={props.value}
       placeholder={props.placeholder}
       readOnly={props.readOnly}
+      aria-label={props.ariaLabel}
       onChange={(e) => props.onChange?.(e.target.value)}
     />
   )
@@ -159,6 +200,7 @@ export function Stepper({
       <input
         value={value}
         inputMode="decimal"
+        aria-label="Value"
         onChange={(e) => {
           const n = Number(e.target.value)
           if (!Number.isNaN(n)) onChange(clamp(n))
@@ -184,4 +226,119 @@ export function Row({ label, children }: { label: string; children: ReactNode })
 
 export function Section({ children }: { children: ReactNode }) {
   return <div className="section">{children}</div>
+}
+
+// --- preview primitives -----------------------------------------------------
+
+/** Indeterminate progress bar (scan / apply in flight). */
+export function ProgressBar() {
+  return (
+    <div className="progress" role="progressbar" aria-busy="true">
+      <span />
+    </div>
+  )
+}
+
+export interface RampMember {
+  id: string
+  hex: string
+  step: number
+}
+
+/** A single hue family rendered as a horizontal swatch strip with step numbers. */
+export function Ramp({
+  family,
+  members,
+  onPick,
+  selectedId,
+}: {
+  family: string
+  members: RampMember[]
+  onPick?: (id: string) => void
+  selectedId?: string
+}) {
+  return (
+    <div className="ramp">
+      <div className="ramp-head">
+        <span className="ramp-fam">{family}</span>
+        <span className="ramp-count">{members.length}</span>
+      </div>
+      <div className="ramp-strip">
+        {members.map((m) => (
+          <div
+            key={m.id}
+            className={`ramp-step${onPick ? ' click' : ''}${selectedId === m.id ? ' sel' : ''}`}
+            style={{ background: m.hex }}
+            title={`${family}/${m.step} · ${m.hex}`}
+            onClick={onPick ? () => onPick(m.id) : undefined}
+          >
+            <span className="sw-num">{m.step}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+/** A type specimen: sample text rendered in the captured family/size/weight. */
+export function Specimen({
+  sample,
+  fontFamily,
+  fontStyle,
+  fontSize,
+  meta,
+}: {
+  sample: string
+  fontFamily: string
+  fontStyle: string
+  fontSize: number
+  meta: ReactNode
+}) {
+  // The iframe lacks Figma fonts, so this is a faithful fallback preview. We
+  // clamp the rendered size so big display sizes still fit one row.
+  const previewSize = Math.max(11, Math.min(22, fontSize))
+  const weight = /thin|hairline/i.test(fontStyle)
+    ? 100
+    : /extralight|ultralight/i.test(fontStyle)
+      ? 200
+      : /light/i.test(fontStyle)
+        ? 300
+        : /medium/i.test(fontStyle)
+          ? 500
+          : /semibold|demibold/i.test(fontStyle)
+            ? 600
+            : /extrabold|ultrabold/i.test(fontStyle)
+              ? 800
+              : /black|heavy/i.test(fontStyle)
+                ? 900
+                : /bold/i.test(fontStyle)
+                  ? 700
+                  : 400
+  return (
+    <div className="specimen">
+      <span
+        className="specimen-text"
+        style={{
+          fontFamily: `${JSON.stringify(fontFamily)}, Inter, sans-serif`,
+          fontSize: previewSize,
+          fontWeight: weight,
+          fontStyle: /italic|oblique/i.test(fontStyle) ? 'italic' : 'normal',
+        }}
+      >
+        {sample}
+      </span>
+      <span className="specimen-meta">{meta}</span>
+    </div>
+  )
+}
+
+/** WCAG AA contrast badge for a foreground/background pair. */
+export function ContrastBadge({ ratio, large = false }: { ratio: number; large?: boolean }) {
+  const threshold = large ? 3 : 4.5
+  const pass = ratio >= threshold
+  return (
+    <span className={`contrast ${pass ? 'pass' : 'fail'}`} title={`Contrast ${ratio.toFixed(2)}:1 (AA ${large ? 'large' : 'text'} needs ${threshold}:1)`}>
+      {pass ? 'AA' : '!'} {ratio.toFixed(1)}
+    </span>
+  )
 }

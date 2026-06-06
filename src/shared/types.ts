@@ -19,6 +19,9 @@ export interface PluginSettings {
   temp: string
   devMode: boolean
   locale: 'en' | 'ru'
+  /** Last-run memory shown on the Scan landing (0 = never run). */
+  lastColors: number
+  lastType: number
 }
 
 /** Figma line-height: a pixel/percent value, or AUTO. */
