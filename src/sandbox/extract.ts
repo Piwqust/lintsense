@@ -67,21 +67,47 @@ export function extractInventory(scope: ScanScope = 'page'): Inventory {
     }
   }
 
-  function collectSolids(paints: readonly Paint[], role: 'fill' | 'stroke' | 'text', sample: string) {
+  // Pulls every concrete color out of a paint list: solid fills *and* each stop
+  // of any gradient (so colors that only appear inside Linear/Radial/Angular/
+  // Diamond gradients are captured too — they were previously dropped).
+  function collectPaints(paints: readonly Paint[], role: 'fill' | 'stroke' | 'text', sample: string) {
     for (const paint of paints) {
-      if (paint.type === 'SOLID' && paint.visible !== false) {
-        const op = paint.opacity ?? 1
-        addColor(rgbToHex(paint.color), op, role, sample)
+      if (paint.visible === false) continue
+      const layerOp = paint.opacity ?? 1
+      if (paint.type === 'SOLID') {
+        addColor(rgbToHex(paint.color), layerOp, role, sample)
+      } else if (
+        paint.type === 'GRADIENT_LINEAR' ||
+        paint.type === 'GRADIENT_RADIAL' ||
+        paint.type === 'GRADIENT_ANGULAR' ||
+        paint.type === 'GRADIENT_DIAMOND'
+      ) {
+        for (const stop of paint.gradientStops) {
+          // gradientStops carry RGBA; fold the stop's alpha into the layer opacity.
+          addColor(rgbToHex(stop.color), layerOp * (stop.color.a ?? 1), role, sample)
+        }
+      }
+    }
+  }
+
+  // Shadow/effect colors are real palette colors too (e.g. tinted shadows).
+  function collectEffects(effects: readonly Effect[], sample: string) {
+    for (const ef of effects) {
+      if ((ef.type === 'DROP_SHADOW' || ef.type === 'INNER_SHADOW') && ef.visible !== false) {
+        addColor(rgbToHex(ef.color), ef.color.a ?? 1, 'fill', sample)
       }
     }
   }
 
   for (const node of nodes) {
     if (node.type !== 'TEXT' && 'fills' in node && Array.isArray(node.fills)) {
-      collectSolids(node.fills, 'fill', node.name)
+      collectPaints(node.fills, 'fill', node.name)
     }
     if ('strokes' in node && Array.isArray(node.strokes)) {
-      collectSolids(node.strokes, 'stroke', node.name)
+      collectPaints(node.strokes, 'stroke', node.name)
+    }
+    if ('effects' in node && Array.isArray(node.effects)) {
+      collectEffects(node.effects, node.name)
     }
 
     if (node.type === 'TEXT') {
@@ -96,7 +122,7 @@ export function extractInventory(scope: ScanScope = 'page'): Inventory {
       ])
       for (const seg of segments) {
         if (Array.isArray(seg.fills)) {
-          collectSolids(seg.fills, 'text', node.name)
+          collectPaints(seg.fills, 'text', node.name)
         }
 
         const roundedSize = Math.round(seg.fontSize * 100) / 100
