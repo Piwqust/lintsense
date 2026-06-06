@@ -107,6 +107,7 @@ const dict = {
   statVariables: { en: 'Variables', ru: 'Переменные' },
   statColorStyles: { en: 'Color styles', ru: 'Цветовые стили' },
   statTextStyles: { en: 'Text styles', ru: 'Текстовые стили' },
+  statStylesLinked: { en: 'Styles linked to variables', ru: 'Стилей связано с переменными' },
   statRebound: { en: 'Layers rebound (color · text)', ru: 'Перепривязано (цвет · текст)' },
   revealVariables: { en: 'Find collections in Variables panel', ru: 'Открыть коллекции в панели переменных' },
   undoNote: { en: '⌘Z / Ctrl+Z undoes everything this created.', ru: '⌘Z / Ctrl+Z отменяет все изменения.' },
@@ -124,8 +125,13 @@ const dict = {
   hidePrimitivesLabel: { en: 'Hide primitives', ru: 'Скрыть примитивы' },
   applyToLayers: { en: 'Apply to layers', ru: 'Применить к слоям' },
   applyToLayersHint: {
-    en: 'Rebinds near-matching layer colors and text to the new tokens. A loose ΔE can shift some colors slightly.',
-    ru: 'Перепривязывает близкие цвета и текст слоёв к новым токенам. Большой ΔE может слегка сместить цвета.',
+    en: 'Rebinds near-matching layer colors and text to the new tokens. A loose ΔE can shift some colors slightly. Layers using a color style keep the style — the style itself is bound to a variable.',
+    ru: 'Перепривязывает близкие цвета и текст слоёв к новым токенам. Большой ΔE может слегка сместить цвета. Слои со стилем сохраняют стиль — сам стиль привязывается к переменной.',
+  },
+  createStyles: { en: 'Create color styles', ru: 'Создавать цветовые стили' },
+  createStylesHint: {
+    en: 'Off by default — variables are applied directly, so a paint style per token is usually redundant. Existing styles are still bound to variables.',
+    ru: 'Выключено по умолчанию — переменные применяются напрямую, поэтому стиль на каждый токен обычно лишний. Существующие стили всё равно привязываются к переменным.',
   },
   namingRulesPlaceholder: { en: 'e.g. prefix brand colors with “brand-”…', ru: 'напр. добавлять префикс «brand-» к фирменным цветам…' },
   language: { en: 'Language', ru: 'Язык' },

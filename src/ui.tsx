@@ -79,6 +79,7 @@ const DEFAULTS: PluginSettings = {
   semantic: true,
   hidePrimitives: true,
   rebindLayers: true,
+  createStyles: false,
   customRules: '',
   provider: 'copy-paste',
   apiKey: '',
@@ -209,6 +210,7 @@ function App() {
         rebindLayers: settings.rebindLayers,
         mergeDeltaE: settings.mergeDeltaE,
         rebindAllPages: inventory?.meta.scope === 'file',
+        createStyles: settings.createStyles,
       },
     })
   }
@@ -363,8 +365,12 @@ function SettingsSheet(props: {
           <Row label={t('applyToLayers')}>
             <Toggle checked={settings.rebindLayers} onChange={(v) => set('rebindLayers', v)} label={t('applyToLayers')} />
           </Row>
+          <Row label={t('createStyles')}>
+            <Toggle checked={settings.createStyles} onChange={(v) => set('createStyles', v)} label={t('createStyles')} />
+          </Row>
         </div>
         <p className="hint">{t('applyToLayersHint')}</p>
+        <p className="hint">{t('createStylesHint')}</p>
 
         <details className="advanced">
           <summary>{t('advanced')}</summary>
@@ -1046,6 +1052,12 @@ function Done(props: {
             <span className="k">{t('statTextStyles')}</span>
             <span className="v">{result.textStyles}</span>
           </div>
+          {result.boundStyles > 0 && (
+            <div className="stat">
+              <span className="k">{t('statStylesLinked')}</span>
+              <span className="v">{result.boundStyles}</span>
+            </div>
+          )}
           {(result.boundColors > 0 || result.boundText > 0) && (
             <div className="stat">
               <span className="k">{t('statRebound')}</span>

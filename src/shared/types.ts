@@ -12,6 +12,7 @@ export interface PluginSettings {
   semantic: boolean
   hidePrimitives: boolean
   rebindLayers: boolean
+  createStyles: boolean
   customRules: string
   provider: 'copy-paste' | 'anthropic' | 'openai' | 'cerebras' | 'local'
   apiKey: string
@@ -175,6 +176,9 @@ export interface ApplyOptions {
   mergeDeltaE?: number
   /** Rebind across every page in the file (set for a whole-file scan). */
   rebindAllPages?: boolean
+  /** Create a paint style per semantic token. Off by default — variables are
+   *  applied directly, so styles are mostly legacy and add clutter. */
+  createStyles?: boolean
 }
 
 export interface ApplyResult {
@@ -186,5 +190,8 @@ export interface ApplyResult {
   boundColors: number
   /** Text ranges rebound to text styles. */
   boundText: number
+  /** Existing paint styles whose paints were bound to variables (so the layers
+   *  keep their style and the style now resolves through a variable). */
+  boundStyles: number
   errors: string[]
 }

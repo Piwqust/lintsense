@@ -34,7 +34,8 @@ async function variablesByName(ids: readonly string[]): Promise<Map<string, Vari
 
 export async function applySystem(system: DesignSystem, options?: ApplyOptions): Promise<ApplyResult> {
   const hidePrimitives = options?.hidePrimitives ?? true
-  const result: ApplyResult = { collections: 0, variables: 0, paintStyles: 0, textStyles: 0, boundColors: 0, boundText: 0, errors: [] }
+  const createStyles = options?.createStyles ?? false
+  const result: ApplyResult = { collections: 0, variables: 0, paintStyles: 0, textStyles: 0, boundColors: 0, boundText: 0, boundStyles: 0, errors: [] }
 
   const existingCollections = await figma.variables.getLocalVariableCollectionsAsync()
   let primitives = existingCollections.find(c => c.name === 'Primitives')
@@ -163,16 +164,22 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
       }
       alias.setValueForMode(sMode, figma.variables.createVariableAlias(target))
 
+      // Minimize color-style creation: variables are applied directly, so a
+      // paint style per token is mostly legacy clutter. Only create one when
+      // the user opts in; always update an existing same-named style so it
+      // keeps resolving through the variable.
       let style = paintStylesByName.get(sem.name)
-      if (!style) {
+      if (!style && createStyles) {
         style = figma.createPaintStyle()
         style.name = sem.name
         paintStylesByName.set(sem.name, style)
         result.paintStyles++
       }
-      style.paints = [
-        figma.variables.setBoundVariableForPaint({ type: 'SOLID', color: { r: 0, g: 0, b: 0 } }, 'color', alias),
-      ]
+      if (style) {
+        style.paints = [
+          figma.variables.setBoundVariableForPaint({ type: 'SOLID', color: { r: 0, g: 0, b: 0 } }, 'color', alias),
+        ]
+      }
     } catch (err) {
       result.errors.push(`semantic ${sem.name}: ${errMsg(err)}`)
     }
@@ -288,11 +295,23 @@ async function rebindLayers(
   const threshold = Math.max(mergeDeltaE, 1) + 0.5
   const hasText = tokenStyles.length > 0
 
+  // Styles found applied to layers — we bind the STYLE to a variable (once)
+  // rather than overwriting the node's fills, which would detach the style.
+  const styleIds = new Set<string>()
+
   const pages = allPages ? figma.root.children : [figma.currentPage]
   for (const page of pages) {
     if (allPages) await page.loadAsync()
-    await rebindPage(page, prims, tokenStyles, threshold, hasText, result)
+    await rebindPage(page, prims, tokenStyles, threshold, hasText, styleIds, result)
   }
+  await bindStylesToVariables(styleIds, prims, threshold, result)
+}
+
+/** A node uses a paint style when its *StyleId is a non-empty string (not the
+ *  figma.mixed symbol). Such a node must keep its style — we never touch its
+ *  fills, or the style detaches. */
+function styleIdOf(value: string | typeof figma.mixed): string | null {
+  return typeof value === 'string' && value !== '' ? value : null
 }
 
 async function rebindPage(
@@ -301,29 +320,40 @@ async function rebindPage(
   tokenStyles: { token: TextToken; styleId: string }[],
   threshold: number,
   hasText: boolean,
+  styleIds: Set<string>,
   result: ApplyResult,
 ): Promise<void> {
   // Single page walk handles colors (fills + strokes) and text per node.
   for (const node of page.findAll(() => true)) {
     if ('fills' in node && Array.isArray(node.fills)) {
-      const r = rebindPaints(node.fills, prims, threshold)
-      if (r) {
-        try {
-          ;(node as GeometryMixin).fills = r.paints
-          result.boundColors += r.count
-        } catch (err) {
-          result.errors.push(`rebind fill "${node.name}": ${errMsg(err)}`)
+      const sid = styleIdOf((node as GeometryMixin).fillStyleId)
+      if (sid) {
+        styleIds.add(sid) // keep the style; bind the style itself below
+      } else {
+        const r = rebindPaints(node.fills, prims, threshold)
+        if (r) {
+          try {
+            ;(node as GeometryMixin).fills = r.paints
+            result.boundColors += r.count
+          } catch (err) {
+            result.errors.push(`rebind fill "${node.name}": ${errMsg(err)}`)
+          }
         }
       }
     }
     if ('strokes' in node && Array.isArray(node.strokes)) {
-      const r = rebindPaints(node.strokes, prims, threshold)
-      if (r) {
-        try {
-          ;(node as GeometryMixin).strokes = r.paints
-          result.boundColors += r.count
-        } catch (err) {
-          result.errors.push(`rebind stroke "${node.name}": ${errMsg(err)}`)
+      const sid = styleIdOf((node as GeometryMixin).strokeStyleId)
+      if (sid) {
+        styleIds.add(sid)
+      } else {
+        const r = rebindPaints(node.strokes, prims, threshold)
+        if (r) {
+          try {
+            ;(node as GeometryMixin).strokes = r.paints
+            result.boundColors += r.count
+          } catch (err) {
+            result.errors.push(`rebind stroke "${node.name}": ${errMsg(err)}`)
+          }
         }
       }
     }
@@ -341,6 +371,43 @@ async function rebindPage(
       } catch (err) {
         result.errors.push(`rebind text "${node.name}": ${errMsg(err)}`)
       }
+    }
+  }
+}
+
+/** Bind each solid paint of the given styles to its nearest color variable, so
+ *  layers that use these styles keep them — and the style now resolves through a
+ *  variable (also reusing existing styles instead of creating new ones). */
+async function bindStylesToVariables(
+  styleIds: Set<string>,
+  prims: PrimEntry[],
+  threshold: number,
+  result: ApplyResult,
+): Promise<void> {
+  for (const id of styleIds) {
+    try {
+      const style = await figma.getStyleByIdAsync(id)
+      if (!style || style.type !== 'PAINT') continue
+      const ps = style as PaintStyle
+      let count = 0
+      const paints = ps.paints.map((p) => {
+        // Only solid paints carry a single bindable color; gradients are left
+        // untouched (per-stop binding isn't supported here).
+        if (p.type === 'SOLID' && p.visible !== false && !p.boundVariables?.color) {
+          const best = nearestPrimitive(prims, rgbToHex(p.color), threshold)
+          if (best) {
+            count++
+            return figma.variables.setBoundVariableForPaint(p, 'color', best.v)
+          }
+        }
+        return p
+      })
+      if (count > 0) {
+        ps.paints = paints
+        result.boundStyles++
+      }
+    } catch (err) {
+      result.errors.push(`bind style: ${errMsg(err)}`)
     }
   }
 }
