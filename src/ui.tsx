@@ -3,16 +3,16 @@
 // labels) but uses LintSense's own IA: a guided step-rail pipeline plus a
 // single grouped settings sheet.
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { clusterAll } from './core/cluster'
 import { toDTCG } from './core/export'
 import { buildHeuristicSystem } from './core/heuristic'
 import { buildPrompt, parseSystem } from './core/prompt'
 import type { PluginToUI, UIToPlugin } from './shared/messages'
-import type { ApplyResult, DesignSystem, Inventory, MergeGroup } from './shared/types'
+import type { ApplyResult, DesignSystem, Inventory, MergeGroup, PluginSettings, ScanScope } from './shared/types'
 import { Field, GearIcon, LayersIcon, Row, Section, Segmented, Select, SparkIcon, StepRail, Stepper, Toggle } from './ui/components'
-import { makeT, type Locale } from './ui/i18n'
+import { makeT, type Locale, type Translator } from './ui/i18n'
 
 function post(message: UIToPlugin): void {
   parent.postMessage({ pluginMessage: message }, '*')
@@ -44,38 +44,35 @@ function copyText(text: string): void {
 type Stage = 'scan' | 'extract' | 'ai' | 'system' | 'done'
 const STAGE_INDEX: Record<Stage, number> = { scan: 0, extract: 1, ai: 2, system: 3, done: 4 }
 
-interface Settings {
-  scale: 'tailwind' | 'radix'
-  mergeDeltaE: number
-  semantic: boolean
-  hidePrimitives: boolean
-  customRules: string
-  provider: 'copy-paste' | 'anthropic' | 'openai' | 'cerebras' | 'local'
-  apiKey: string
-  model: string
-  temp: string
-  devMode: boolean
-}
-
-const DEFAULTS: Settings = {
+const DEFAULTS: PluginSettings = {
   scale: 'tailwind',
   mergeDeltaE: 2,
   semantic: true,
   hidePrimitives: true,
+  rebindLayers: true,
   customRules: '',
   provider: 'copy-paste',
   apiKey: '',
   model: '',
   temp: '0.5',
   devMode: false,
+  locale: 'en',
+}
+
+/** Settings safe to put on the clipboard — never includes the API key. */
+function redactSettings(s: PluginSettings): Partial<PluginSettings> {
+  const copy: Partial<PluginSettings> = { ...s }
+  delete copy.apiKey
+  return copy
 }
 
 function App() {
   const [showSettings, setShowSettings] = useState(false)
   const [stage, setStage] = useState<Stage>('scan')
-  const [locale, setLocale] = useState<Locale>('en')
-  const [settings, setSettings] = useState<Settings>(DEFAULTS)
-  const t = useMemo(() => makeT(locale), [locale])
+  const [scope, setScope] = useState<ScanScope>('page')
+  const [settings, setSettings] = useState<PluginSettings>(DEFAULTS)
+  const t = useMemo(() => makeT(settings.locale), [settings.locale])
+  const loadedRef = useRef(false)
 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -85,41 +82,71 @@ function App() {
   const [system, setSystem] = useState<DesignSystem | null>(null)
   const [result, setResult] = useState<ApplyResult | null>(null)
 
-  function set<K extends keyof Settings>(key: K, value: Settings[K]) {
+  function set<K extends keyof PluginSettings>(key: K, value: PluginSettings[K]) {
     setSettings((s) => ({ ...s, [key]: value }))
   }
+
+  // Load persisted settings once on mount.
+  useEffect(() => {
+    post({ type: 'load-settings' })
+  }, [])
+
+  // Persist settings whenever they change (after the initial load).
+  useEffect(() => {
+    if (!loadedRef.current) return
+    post({ type: 'save-settings', settings })
+  }, [settings])
 
   useEffect(() => {
     function onMessage(event: MessageEvent) {
       const msg = event.data.pluginMessage as PluginToUI | undefined
       if (!msg) return
-      setBusy(false)
       if (msg.type === 'inventory') {
-        const inv = msg.inventory
-        clusterAll(inv, settings.mergeDeltaE).then((g) => {
-          setInventory(inv)
-          setGroups(g)
-          setAccepted(Object.fromEntries(g.map((x) => [x.id, true])))
-          setError(null)
-          setStage('extract')
-        })
+        setBusy(false)
+        setInventory(msg.inventory)
+        setError(null)
+        setStage('extract')
       } else if (msg.type === 'apply-result') {
+        setBusy(false)
         setResult(msg.result)
         setStage('done')
+      } else if (msg.type === 'settings') {
+        if (msg.settings) setSettings({ ...DEFAULTS, ...msg.settings })
+        loadedRef.current = true
       } else if (msg.type === 'error') {
+        setBusy(false)
         setError(msg.message)
       }
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [settings.mergeDeltaE])
+  }, [])
+
+  // Cluster whenever the inventory or the ΔE threshold changes (so adjusting
+  // Merge ΔE re-runs without a rescan). Cancels stale runs.
+  useEffect(() => {
+    if (!inventory) return
+    let cancelled = false
+    clusterAll(inventory, settings.mergeDeltaE)
+      .then((g) => {
+        if (cancelled) return
+        setGroups(g)
+        setAccepted(Object.fromEntries(g.map((x) => [x.id, true])))
+      })
+      .catch((e) => {
+        if (!cancelled) setError(e instanceof Error ? e.message : String(e))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [inventory, settings.mergeDeltaE])
 
   const acceptedGroups = useMemo(() => groups.filter((g) => accepted[g.id]), [groups, accepted])
 
   function scan() {
     setBusy(true)
     setError(null)
-    post({ type: 'scan' })
+    post({ type: 'scan', scope })
   }
   function generate(useAI: boolean) {
     if (!inventory) return
@@ -133,7 +160,11 @@ function App() {
   function apply() {
     if (!system) return
     setBusy(true)
-    post({ type: 'apply', system, options: { hidePrimitives: settings.hidePrimitives } })
+    post({
+      type: 'apply',
+      system,
+      options: { hidePrimitives: settings.hidePrimitives, rebindLayers: settings.rebindLayers, mergeDeltaE: settings.mergeDeltaE },
+    })
   }
   function reset() {
     setStage('scan')
@@ -157,13 +188,14 @@ function App() {
         </div>
         <div style={{ display: 'flex', gap: 4 }}>
           {!showSettings && stage !== 'scan' && (
-            <button className="gear" title={t('rescan')} onClick={reset}>
+            <button className="gear" title={t('rescan')} aria-label={t('rescan')} onClick={reset}>
               <RestartIcon />
             </button>
           )}
           <button
             className={`gear${showSettings ? ' active' : ''}`}
             title={t('settings')}
+            aria-label={t('settings')}
             onClick={() => setShowSettings((v) => !v)}
           >
             <GearIcon />
@@ -179,17 +211,16 @@ function App() {
 
       {showSettings ? (
         <SettingsSheet
+          t={t}
           settings={settings}
           set={set}
-          locale={locale}
-          setLocale={setLocale}
-          onCopy={() => copyText(JSON.stringify({ ...settings, locale }, null, 2))}
-          onReset={() => setSettings(DEFAULTS)}
+          onCopy={() => copyText(JSON.stringify(redactSettings(settings), null, 2))}
+          onReset={() => setSettings({ ...DEFAULTS, locale: settings.locale })}
         />
       ) : (
         <>
           <StepRail steps={railSteps} current={STAGE_INDEX[stage]} />
-          {stage === 'scan' && <Landing t={t} busy={busy} onScan={scan} />}
+          {stage === 'scan' && <Landing t={t} busy={busy} scope={scope} setScope={setScope} onScan={scan} />}
           {stage === 'extract' && inventory && (
             <Extract
               t={t}
@@ -225,93 +256,96 @@ function RestartIcon() {
 // --- settings (single grouped sheet, our own IA) ----------------------------
 
 function SettingsSheet(props: {
-  settings: Settings
-  set: <K extends keyof Settings>(k: K, v: Settings[K]) => void
-  locale: Locale
-  setLocale: (l: Locale) => void
+  t: Translator
+  settings: PluginSettings
+  set: <K extends keyof PluginSettings>(k: K, v: PluginSettings[K]) => void
   onCopy: () => void
   onReset: () => void
 }) {
-  const { settings, set, locale, setLocale, onCopy, onReset } = props
+  const { t, settings, set, onCopy, onReset } = props
   return (
     <>
       <div className="body">
-        <Section>Generation</Section>
+        <Section>{t('secGeneration')}</Section>
         <div className="card">
-          <Row label="Color scale">
+          <Row label={t('colorScale')}>
             <Select
               value={settings.scale}
               onChange={(v) => set('scale', v)}
               options={[
-                { label: 'Tailwind 50–950', value: 'tailwind' },
-                { label: 'Radix 1–12 (soon)', value: 'radix' },
+                { label: t('scaleTailwind'), value: 'tailwind' },
+                { label: t('scaleRadix'), value: 'radix' },
               ]}
             />
           </Row>
-          <Row label="Merge ΔE">
+          <Row label={t('mergeDeltaELabel')}>
             <Stepper value={settings.mergeDeltaE} min={0.5} max={6} step={0.5} onChange={(v) => set('mergeDeltaE', v)} />
           </Row>
-          <Row label="Semantic tokens">
+          <Row label={t('semanticTokens')}>
             <Toggle checked={settings.semantic} onChange={(v) => set('semantic', v)} />
           </Row>
-          <Row label="Hide primitives">
+          <Row label={t('hidePrimitivesLabel')}>
             <Toggle checked={settings.hidePrimitives} onChange={(v) => set('hidePrimitives', v)} />
           </Row>
+          <Row label={t('applyToLayers')}>
+            <Toggle checked={settings.rebindLayers} onChange={(v) => set('rebindLayers', v)} />
+          </Row>
         </div>
+        <p className="hint">{t('applyToLayersHint')}</p>
 
-        <Section>AI provider</Section>
+        <Section>{t('secAiProvider')}</Section>
         <div className="card">
-          <Row label="Provider">
+          <Row label={t('providerLabel')}>
             <Select
               value={settings.provider}
               onChange={(v) => set('provider', v)}
               options={[
-                { label: 'Copy-paste', value: 'copy-paste' },
+                { label: t('provCopyPaste'), value: 'copy-paste' },
                 { label: 'Anthropic', value: 'anthropic' },
                 { label: 'OpenAI', value: 'openai' },
                 { label: 'Cerebras', value: 'cerebras' },
-                { label: 'Local (Ollama)', value: 'local' },
+                { label: t('provLocal'), value: 'local' },
               ]}
             />
           </Row>
-          <Row label="API key">
+          <Row label={t('apiKeyLabel')}>
             <Field password value={settings.apiKey} onChange={(v) => set('apiKey', v)} placeholder="••••••••" />
           </Row>
-          <Row label="Model">
+          <Row label={t('modelLabel')}>
             <Field value={settings.model} onChange={(v) => set('model', v)} placeholder="auto" />
           </Row>
-          <Row label="Temperature">
+          <Row label={t('temperatureLabel')}>
             <Field value={settings.temp} onChange={(v) => set('temp', v)} />
           </Row>
         </div>
-        <p className="hint">Copy-paste runs now — no key needed. Other providers are saved for an upcoming release.</p>
+        <p className="hint">{t('providerHint')}</p>
 
-        <Section>Naming rules</Section>
-        <Field rows={3} value={settings.customRules} onChange={(v) => set('customRules', v)} placeholder="e.g. prefix brand colors with “brand-”…" />
+        <Section>{t('secNamingRules')}</Section>
+        <Field rows={3} value={settings.customRules} onChange={(v) => set('customRules', v)} placeholder={t('namingRulesPlaceholder')} />
 
-        <Section>Preferences</Section>
+        <Section>{t('secPreferences')}</Section>
         <div className="card">
-          <Row label="Language">
+          <Row label={t('language')}>
             <Segmented
-              value={locale}
-              onChange={setLocale}
+              value={settings.locale}
+              onChange={(v: Locale) => set('locale', v)}
               options={[
                 { label: 'EN', value: 'en' },
                 { label: 'RU', value: 'ru' },
               ]}
             />
           </Row>
-          <Row label="Developer mode">
+          <Row label={t('devMode')}>
             <Toggle checked={settings.devMode} onChange={(v) => set('devMode', v)} />
           </Row>
         </div>
       </div>
       <div className="footer">
         <button className="btn-ghost" onClick={onReset}>
-          Reset
+          {t('reset')}
         </button>
         <button className="btn" onClick={onCopy}>
-          Copy settings JSON
+          {t('copySettings')}
         </button>
       </div>
     </>
@@ -320,7 +354,19 @@ function SettingsSheet(props: {
 
 // --- pipeline ---------------------------------------------------------------
 
-function Landing({ t, busy, onScan }: { t: ReturnType<typeof makeT>; busy: boolean; onScan: () => void }) {
+function Landing({
+  t,
+  busy,
+  scope,
+  setScope,
+  onScan,
+}: {
+  t: Translator
+  busy: boolean
+  scope: ScanScope
+  setScope: (s: ScanScope) => void
+  onScan: () => void
+}) {
   return (
     <>
       <div className="body">
@@ -330,6 +376,16 @@ function Landing({ t, busy, onScan }: { t: ReturnType<typeof makeT>; busy: boole
           </div>
           <h2>{t('landingTitle')}</h2>
           <p>{t('landingBody')}</p>
+          <div style={{ width: 200 }}>
+            <Segmented
+              value={scope}
+              onChange={setScope}
+              options={[
+                { label: t('scopePage'), value: 'page' },
+                { label: t('scopeSelection'), value: 'selection' },
+              ]}
+            />
+          </div>
         </div>
       </div>
       <div className="footer">
@@ -342,7 +398,7 @@ function Landing({ t, busy, onScan }: { t: ReturnType<typeof makeT>; busy: boole
 }
 
 function Extract(props: {
-  t: ReturnType<typeof makeT>
+  t: Translator
   inventory: Inventory
   groups: MergeGroup[]
   accepted: Record<string, boolean>
@@ -354,12 +410,31 @@ function Extract(props: {
   const colorById = useMemo(() => new Map(inventory.colors.map((c) => [c.id, c])), [inventory])
   const typeById = useMemo(() => new Map(inventory.type.map((tk) => [tk.id, tk])), [inventory])
 
+  const empty = inventory.colors.length === 0 && inventory.type.length === 0
+  if (empty) {
+    return (
+      <div className="body">
+        <div className="empty">
+          <div className="empty-icon">
+            <LayersIcon size={30} />
+          </div>
+          <h2>{t('emptyTitle')}</h2>
+          <p>{t('emptyBody')}</p>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <>
       <div className="body">
         <div className="summary">
-          {inventory.meta.pageName} · {inventory.colors.length} {t('colors').toLowerCase()} · {inventory.type.length} text · {groups.length}{' '}
-          {t('merges').toLowerCase()}
+          {t('extractSummary', {
+            page: inventory.meta.pageName,
+            colors: inventory.colors.length,
+            type: inventory.type.length,
+            merges: groups.length,
+          })}
         </div>
         <div style={{ margin: '8px 0 12px' }}>
           <Segmented
@@ -437,7 +512,7 @@ function Extract(props: {
 }
 
 function AIStep(props: {
-  t: ReturnType<typeof makeT>
+  t: Translator
   inventory: Inventory
   groups: MergeGroup[]
   onBack: () => void
@@ -451,16 +526,16 @@ function AIStep(props: {
   return (
     <>
       <div className="body">
-        <Section>Prompt</Section>
+        <Section>{t('prompt')}</Section>
         <p className="hint" style={{ marginBottom: 8 }}>
-          Copy into any AI chat, then paste the JSON reply below.
+          {t('promptHint')}
         </p>
         <button className="btn" style={{ flex: 'unset', width: '100%' }} onClick={() => copyText(prompt)}>
           {t('copyPrompt')}
         </button>
         <div style={{ height: 8 }} />
         <Field rows={5} readOnly value={prompt} />
-        <Section>Response</Section>
+        <Section>{t('response')}</Section>
         <Field
           rows={5}
           value={response}
@@ -499,7 +574,7 @@ function AIStep(props: {
 }
 
 function SystemStep(props: {
-  t: ReturnType<typeof makeT>
+  t: Translator
   system: DesignSystem
   onChange: (s: DesignSystem) => void
   busy: boolean
@@ -527,8 +602,11 @@ function SystemStep(props: {
     <>
       <div className="body">
         <div className="summary">
-          {system.colorPrimitives.length} {t('primitives').toLowerCase()} · {system.semanticColors.length} {t('semantic').toLowerCase()} ·{' '}
-          {system.textTokens.length} text
+          {t('systemSummary', {
+            prim: system.colorPrimitives.length,
+            sem: system.semanticColors.length,
+            text: system.textTokens.length,
+          })}
         </div>
         <div style={{ margin: '8px 0 12px' }}>
           <Segmented
@@ -596,7 +674,7 @@ function SystemStep(props: {
 }
 
 function Done(props: {
-  t: ReturnType<typeof makeT>
+  t: Translator
   result: ApplyResult
   system: DesignSystem | null
   devMode: boolean
@@ -612,10 +690,10 @@ function Done(props: {
               <path d="M20 6 9 17l-5-5" />
             </svg>
           </div>
-          <div>
-            Created <strong>{result.variables}</strong> variables, <strong>{result.paintStyles}</strong> color styles,{' '}
-            <strong>{result.textStyles}</strong> text styles.
-          </div>
+          <div>{t('doneSummary', { v: result.variables, p: result.paintStyles, t: result.textStyles })}</div>
+          {(result.boundColors > 0 || result.boundText > 0) && (
+            <div className="hint">{t('doneRebound', { c: result.boundColors, t: result.boundText })}</div>
+          )}
           {devMode && result.errors.length > 0 && (
             <div className="banner" style={{ width: '100%', textAlign: 'left' }}>
               {result.errors.slice(0, 50).map((e, i) => (

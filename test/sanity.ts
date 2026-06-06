@@ -61,7 +61,57 @@ const inv: Inventory = {
   check('heuristic emits font family primitives', system.fontFamilies.length >= 1 && system.fontFamilies[0].key === 'sans')
   check('heuristic text tokens use role/size names', system.textTokens.every((t) => /^(display|heading|title|body|label|caption)\//.test(t.name)))
   check('heuristic text tokens carry resolved literals', system.textTokens.every((t) => !!t.fontFamily && t.fontSize > 0))
-  check('text token name has no family/weight words', system.textTokens.every((t) => !/inter|sf-?pro|semibold|regular|roboto/i.test(t.name)))
+  check('text token name has no raw font-family words', system.textTokens.every((t) => !/inter|sf-?pro|roboto|arial|helvetica|poetsen/i.test(t.name)))
+
+  // --- font safety: merges/collapse must never combine different fonts ---
+  const inv2: Inventory = {
+    meta: { pageName: 'Fonts', nodesScanned: 2, scope: 'page' },
+    colors: [],
+    type: [
+      { id: 'a', fontFamily: 'Inter', fontStyle: 'Regular', fontSize: 16, lineHeight: { unit: 'AUTO' }, letterSpacing: { unit: 'PERCENT', value: 0 }, textCase: 'ORIGINAL', textDecoration: 'NONE', usage: 10, samples: [] },
+      { id: 'b', fontFamily: 'Roboto', fontStyle: 'Regular', fontSize: 16, lineHeight: { unit: 'AUTO' }, letterSpacing: { unit: 'PERCENT', value: 0 }, textCase: 'ORIGINAL', textDecoration: 'NONE', usage: 5, samples: [] },
+    ],
+  }
+  const g2 = await clusterAll(inv2)
+  check('merge never groups different families', !g2.some((g) => g.kind === 'type'))
+  const sys2 = buildHeuristicSystem(inv2, g2)
+  check('collapse keeps two families as separate tokens', sys2.textTokens.length === 2)
+  check('both fonts preserved (no silent font change)', new Set(sys2.textTokens.map((t) => t.fontFamily)).size === 2)
+
+  // weight + italic: distinct weights/italics must stay separate tokens
+  const lh = { unit: 'PIXELS', value: 20 } as const
+  const ls = { unit: 'PERCENT', value: 0 } as const
+  const inv3: Inventory = {
+    meta: { pageName: 'Weights', nodesScanned: 3, scope: 'page' },
+    colors: [],
+    type: [
+      { id: 'r', fontFamily: 'Inter', fontStyle: 'Regular', fontSize: 16, lineHeight: lh, letterSpacing: ls, textCase: 'ORIGINAL', textDecoration: 'NONE', usage: 30, samples: [] },
+      { id: 'b', fontFamily: 'Inter', fontStyle: 'Bold', fontSize: 16, lineHeight: lh, letterSpacing: ls, textCase: 'ORIGINAL', textDecoration: 'NONE', usage: 8, samples: [] },
+      { id: 'i', fontFamily: 'Inter', fontStyle: 'Italic', fontSize: 16, lineHeight: lh, letterSpacing: ls, textCase: 'ORIGINAL', textDecoration: 'NONE', usage: 4, samples: [] },
+    ],
+  }
+  const g3 = await clusterAll(inv3)
+  check('merge never unions different weights', !g3.some((g) => g.kind === 'type'))
+  const sys3 = buildHeuristicSystem(inv3, g3)
+  check('one token per distinct weight/italic', sys3.textTokens.length === 3)
+  check('weight + italic surface as name modifiers', sys3.textTokens.some((t) => /-bold$/.test(t.name)) && sys3.textTokens.some((t) => /italic/.test(t.name)))
+  check('regular upright stays unmodified', sys3.textTokens.some((t) => !/-(bold|italic|medium|semibold|black)/.test(t.name)))
+
+  // --- color name collisions: nudge to an adjacent scale step, never "-2" ---
+  const invCollide: Inventory = {
+    meta: { pageName: 'Collide', nodesScanned: 2, scope: 'page' },
+    colors: [
+      { id: 'c0', hex: '#3b82f6', opacity: 1, usage: { fill: 10, stroke: 0, text: 0 }, samples: [] },
+      { id: 'c1', hex: '#4a7fd6', opacity: 1, usage: { fill: 3, stroke: 0, text: 0 }, samples: [] }, // same family+step, ΔE>2
+    ],
+    type: [],
+  }
+  const gC = await clusterAll(invCollide)
+  check('collision colors are not merged', !gC.some((g) => g.kind === 'color'))
+  const sysC = buildHeuristicSystem(invCollide, gC)
+  check('collision yields two distinct primitives', sysC.colorPrimitives.length === 2)
+  check('collision names stay on the scale (no "-2" suffix)', sysC.colorPrimitives.every((p) => /^[a-z]+\/\d+$/.test(p.name)))
+  check('collision names are unique', new Set(sysC.colorPrimitives.map((p) => p.name)).size === 2)
 
   // --- AI parser ---
   const aiReply = '```json\n{"colorPrimitives":[{"name":"blue/500","value":"#2d6cdf","fromIds":["c0","c1"]}],"semanticColors":[{"name":"brand/primary","alias":"blue/500"}],"fontFamilies":[{"key":"sans","value":"Inter"}],"fontWeights":[{"key":"regular","value":"Regular"}],"fontSizes":[{"key":"md","value":16}],"textTokens":[{"name":"body/md","fromIds":["t1"],"familyKey":"sans","weightKey":"regular","sizeKey":"md","lineHeight":{"unit":"PIXELS","value":24},"letterSpacing":{"unit":"PERCENT","value":0}}]}\n```'

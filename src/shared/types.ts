@@ -2,6 +2,25 @@
 // These mirror the documented pipeline: Inventory (extraction) -> MergeGroups
 // (clustering) -> DesignSystem (AI/heuristic output) -> ApplyResult.
 
+/** Where a scan reads nodes from. */
+export type ScanScope = 'page' | 'selection'
+
+/** Persisted plugin settings (stored via figma.clientStorage). */
+export interface PluginSettings {
+  scale: 'tailwind' | 'radix'
+  mergeDeltaE: number
+  semantic: boolean
+  hidePrimitives: boolean
+  rebindLayers: boolean
+  customRules: string
+  provider: 'copy-paste' | 'anthropic' | 'openai' | 'cerebras' | 'local'
+  apiKey: string
+  model: string
+  temp: string
+  devMode: boolean
+  locale: 'en' | 'ru'
+}
+
 /** Figma line-height: a pixel/percent value, or AUTO. */
 export type LineHeight =
   | { readonly unit: 'PIXELS' | 'PERCENT'; readonly value: number }
@@ -143,6 +162,10 @@ export interface DesignSystem {
 
 export interface ApplyOptions {
   hidePrimitives: boolean
+  /** After creating tokens, rebind matching page layers to them. */
+  rebindLayers?: boolean
+  /** ΔE tolerance used when matching a layer's color to a primitive. */
+  mergeDeltaE?: number
 }
 
 export interface ApplyResult {
@@ -150,5 +173,9 @@ export interface ApplyResult {
   variables: number
   paintStyles: number
   textStyles: number
+  /** Layer paints (fills/strokes) rebound to color variables. */
+  boundColors: number
+  /** Text ranges rebound to text styles. */
+  boundText: number
   errors: string[]
 }

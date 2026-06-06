@@ -2,7 +2,8 @@
 //   "Primitives" — raw color + typography-axis variables, hidden from publishing
 //   "Semantic"   — color aliases + paint styles + text styles bound to the axes
 
-import type { ApplyOptions, DesignSystem, ApplyResult } from '../shared/types'
+import { deltaE2000 } from '../core/color'
+import type { ApplyOptions, DesignSystem, ApplyResult, TextToken } from '../shared/types'
 
 function hexToRgba(hex: string): RGBA {
   const clean = hex.replace('#', '')
@@ -14,15 +15,28 @@ function hexToRgba(hex: string): RGBA {
   }
 }
 
+function rgbToHex(c: RGB): string {
+  const h = (x: number) => Math.round(x * 255).toString(16).padStart(2, '0')
+  return `#${h(c.r)}${h(c.g)}${h(c.b)}`
+}
+
 function errMsg(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
+/** Resolve a collection's variable ids to a name->Variable map (async API). */
+async function variablesByName(ids: readonly string[]): Promise<Map<string, Variable>> {
+  const vars = await Promise.all(ids.map(id => figma.variables.getVariableByIdAsync(id)))
+  const map = new Map<string, Variable>()
+  for (const v of vars) if (v) map.set(v.name, v)
+  return map
+}
+
 export async function applySystem(system: DesignSystem, options?: ApplyOptions): Promise<ApplyResult> {
   const hidePrimitives = options?.hidePrimitives ?? true
-  const result: ApplyResult = { collections: 0, variables: 0, paintStyles: 0, textStyles: 0, errors: [] }
+  const result: ApplyResult = { collections: 0, variables: 0, paintStyles: 0, textStyles: 0, boundColors: 0, boundText: 0, errors: [] }
 
-  const existingCollections = figma.variables.getLocalVariableCollections()
+  const existingCollections = await figma.variables.getLocalVariableCollectionsAsync()
   let primitives = existingCollections.find(c => c.name === 'Primitives')
   if (!primitives) {
     primitives = figma.variables.createVariableCollection('Primitives')
@@ -37,15 +51,12 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
   const pMode = primitives.modes[0].modeId
   const sMode = semantic.modes[0].modeId
 
-  const primVarsByName = new Map(primitives.variableIds.map(id => {
-    const v = figma.variables.getVariableById(id)
-    return [v?.name, v]
-  })) as Map<string, Variable>
+  const primVarsByName = await variablesByName(primitives.variableIds)
+  const semVarsByName = await variablesByName(semantic.variableIds)
 
-  const semVarsByName = new Map(semantic.variableIds.map(id => {
-    const v = figma.variables.getVariableById(id)
-    return [v?.name, v]
-  })) as Map<string, Variable>
+  // Hoisted once — both paint and text styles are looked up by name below.
+  const paintStylesByName = new Map((await figma.getLocalPaintStylesAsync()).map(s => [s.name, s]))
+  const existingTextStyles = await figma.getLocalTextStylesAsync()
 
   // --- color primitives (hidden) ---
   const colorVars = new Map<string, Variable>()
@@ -151,11 +162,11 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
       }
       alias.setValueForMode(sMode, figma.variables.createVariableAlias(target))
 
-      const existingStyles = figma.getLocalPaintStyles()
-      let style = existingStyles.find(s => s.name === sem.name)
+      let style = paintStylesByName.get(sem.name)
       if (!style) {
         style = figma.createPaintStyle()
         style.name = sem.name
+        paintStylesByName.set(sem.name, style)
         result.paintStyles++
       }
       style.paints = [
@@ -167,7 +178,7 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
   }
 
   // --- text styles (literal values, then best-effort variable binding) ---
-  const existingTextStyles = figma.getLocalTextStyles()
+  const tokenStyles: { token: TextToken; styleId: string }[] = []
   for (const token of system.textTokens) {
     try {
       const fontName: FontName = { family: token.fontFamily, style: token.fontStyle }
@@ -191,12 +202,129 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
       bindText(style, 'fontSize', sizeVars.get(token.sizeKey), result)
       if (token.lineHeightKey) bindText(style, 'lineHeight', lineHeightVars.get(token.lineHeightKey), result)
       if (token.letterSpacingKey) bindText(style, 'letterSpacing', letterSpacingVars.get(token.letterSpacingKey), result)
+
+      tokenStyles.push({ token, styleId: style.id })
     } catch (err) {
       result.errors.push(`text ${token.name}: ${errMsg(err)}`)
     }
   }
 
+  // --- rebind existing page layers to the new tokens ---
+  if (options?.rebindLayers ?? true) {
+    await rebindLayers(system, colorVars, tokenStyles, options?.mergeDeltaE ?? 2, result)
+  }
+
   return result
+}
+
+// --- layer rebinding --------------------------------------------------------
+
+interface PrimEntry {
+  v: Variable
+  hex: string
+}
+
+function nearestPrimitive(prims: PrimEntry[], hex: string, threshold: number): PrimEntry | undefined {
+  let best: PrimEntry | undefined
+  let bestD = Infinity
+  for (const p of prims) {
+    const d = deltaE2000(hex, p.hex)
+    if (d < bestD) {
+      bestD = d
+      best = p
+    }
+  }
+  return best && bestD <= threshold ? best : undefined
+}
+
+function rebindPaints(paints: readonly Paint[], prims: PrimEntry[], threshold: number): { paints: Paint[]; count: number } | null {
+  let count = 0
+  const out = paints.map((p) => {
+    if (p.type === 'SOLID' && p.visible !== false) {
+      const best = nearestPrimitive(prims, rgbToHex(p.color), threshold)
+      if (best) {
+        count++
+        return figma.variables.setBoundVariableForPaint(p, 'color', best.v)
+      }
+    }
+    return p
+  })
+  return count > 0 ? { paints: out, count } : null
+}
+
+/** Pick the closest text style of the SAME family (never changes a font). */
+function pickTextStyle(entries: { token: TextToken; styleId: string }[], family: string, style: string, size: number): string | undefined {
+  const sameFamily = entries.filter((e) => e.token.fontFamily === family)
+  if (!sameFamily.length) return undefined
+  const exact = sameFamily.find((e) => e.token.fontStyle === style && Math.round(e.token.fontSize) === Math.round(size))
+  if (exact) return exact.styleId
+  const pool = sameFamily.filter((e) => e.token.fontStyle === style)
+  const search = pool.length ? pool : sameFamily
+  let best = search[0]
+  let bestD = Infinity
+  for (const e of search) {
+    const d = Math.abs(e.token.fontSize - size)
+    if (d < bestD) {
+      bestD = d
+      best = e
+    }
+  }
+  return best.styleId
+}
+
+async function rebindLayers(
+  system: DesignSystem,
+  colorVars: Map<string, Variable>,
+  tokenStyles: { token: TextToken; styleId: string }[],
+  mergeDeltaE: number,
+  result: ApplyResult,
+): Promise<void> {
+  const prims: PrimEntry[] = system.colorPrimitives
+    .map((p) => ({ v: colorVars.get(p.name), hex: p.value }))
+    .filter((e): e is PrimEntry => !!e.v)
+  const threshold = Math.max(mergeDeltaE, 1) + 0.5
+  const hasText = tokenStyles.length > 0
+
+  // Single page walk handles colors (fills + strokes) and text per node.
+  for (const node of figma.currentPage.findAll(() => true)) {
+    if ('fills' in node && Array.isArray(node.fills)) {
+      const r = rebindPaints(node.fills, prims, threshold)
+      if (r) {
+        try {
+          ;(node as GeometryMixin).fills = r.paints
+          result.boundColors += r.count
+        } catch (err) {
+          result.errors.push(`rebind fill "${node.name}": ${errMsg(err)}`)
+        }
+      }
+    }
+    if ('strokes' in node && Array.isArray(node.strokes)) {
+      const r = rebindPaints(node.strokes, prims, threshold)
+      if (r) {
+        try {
+          ;(node as GeometryMixin).strokes = r.paints
+          result.boundColors += r.count
+        } catch (err) {
+          result.errors.push(`rebind stroke "${node.name}": ${errMsg(err)}`)
+        }
+      }
+    }
+
+    // text: per styled segment, same-family match only (never changes a font)
+    if (hasText && node.type === 'TEXT') {
+      try {
+        for (const seg of node.getStyledTextSegments(['fontName', 'fontSize'])) {
+          const styleId = pickTextStyle(tokenStyles, seg.fontName.family, seg.fontName.style, seg.fontSize)
+          if (!styleId) continue
+          await figma.loadFontAsync(seg.fontName)
+          await node.setRangeTextStyleIdAsync(seg.start, seg.end, styleId)
+          result.boundText++
+        }
+      } catch (err) {
+        result.errors.push(`rebind text "${node.name}": ${errMsg(err)}`)
+      }
+    }
+  }
 }
 
 function bindText(style: TextStyle, field: VariableBindableTextField, variable: Variable | undefined, result: ApplyResult) {

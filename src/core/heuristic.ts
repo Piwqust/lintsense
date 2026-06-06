@@ -13,7 +13,6 @@ import type {
   LineHeightToken,
   MergeGroup,
   RawColor,
-  RawTextToken,
   SemanticColor,
   TextToken,
 } from '../shared/types'
@@ -56,6 +55,36 @@ function lightnessStep(hex: string, neutral: boolean): number {
   ]
   for (const [min, step] of stops) if (l >= min) return step
   return 950
+}
+
+const NEUTRAL_LADDER = [0, 50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950, 1000]
+const COLOR_LADDER = [50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950]
+
+/** Name a color primitive, keeping the Tailwind scale intact: on collision pick
+ *  the nearest unused step rather than appending a `-2` suffix. */
+function colorName(family: string, step: number, used: Set<string>): string {
+  const direct = `${family}/${step}`
+  if (!used.has(direct)) {
+    used.add(direct)
+    return direct
+  }
+  const ladder = family === 'neutral' ? NEUTRAL_LADDER : COLOR_LADDER
+  let best: number | null = null
+  let bestD = Infinity
+  for (const s of ladder) {
+    if (used.has(`${family}/${s}`)) continue
+    const d = Math.abs(s - step)
+    if (d < bestD) {
+      bestD = d
+      best = s
+    }
+  }
+  if (best !== null) {
+    const name = `${family}/${best}`
+    used.add(name)
+    return name
+  }
+  return uniqueName(direct, used) // ladder exhausted — fall back to suffix
 }
 
 function uniqueName(base: string, used: Set<string>): string {
@@ -109,6 +138,24 @@ function weightValue(style: string): number {
   return 400
 }
 
+/** Canonical weight name used as a token-name modifier (400 = unmarked). */
+function weightName(style: string): string {
+  const w = weightValue(style)
+  if (w <= 100) return 'thin'
+  if (w <= 200) return 'extralight'
+  if (w <= 300) return 'light'
+  if (w < 500) return 'regular'
+  if (w < 600) return 'medium'
+  if (w < 700) return 'semibold'
+  if (w < 800) return 'bold'
+  if (w < 900) return 'extrabold'
+  return 'black'
+}
+
+function isItalic(style: string): boolean {
+  return /italic|oblique/i.test(style)
+}
+
 // --- main -------------------------------------------------------------------
 
 export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: MergeGroup[]): DesignSystem {
@@ -136,7 +183,7 @@ export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: Merge
   for (const [repId, members] of repToMembers) {
     const rep = colorById.get(repId)!
     const family = colorFamily(rep.hex)
-    const name = uniqueName(`${family}/${lightnessStep(rep.hex, family === 'neutral')}`, usedColorNames)
+    const name = colorName(family, lightnessStep(rep.hex, family === 'neutral'), usedColorNames)
     colorPrimitives.push({ name, value: rep.hex, fromIds: members })
     primitiveOfRep.set(repId, name)
   }
@@ -211,17 +258,24 @@ export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: Merge
     fontWeights.push({ key, value: style })
   }
 
-  // 6. collapse text tokens by (band, size, weightClass); pick representative
-  const groups = new Map<string, RawTextToken[]>()
-  for (const t of inventory.type) {
-    const cls = weightValue(t.fontStyle) >= 600 ? 'strong' : 'base'
-    const key = `${roleBand(t.fontSize)}|${Math.round(t.fontSize * 100) / 100}|${cls}`
-    ;(groups.get(key) ?? groups.set(key, []).get(key)!).push(t)
+  // 6. fold ACCEPTED text merges into representatives; otherwise keep every
+  // distinct style. Weight, italic, line-height and letter-spacing are all
+  // preserved — nothing is bucketed away. (Merge suggestions already require an
+  // identical family + style, so a fold only ever collapses near-size twins.)
+  const typeById = new Map(inventory.type.map((t) => [t.id, t]))
+  const typeRep = new Map<string, string>()
+  for (const g of acceptedGroups.filter((x) => x.kind === 'type')) {
+    const rep = g.members.reduce((best, id) => (typeById.get(id)!.usage > typeById.get(best)!.usage ? id : best))
+    for (const id of g.members) typeRep.set(id, rep)
   }
-  const reps = [...groups.values()].map((g) => ({
-    rep: g.reduce((best, t) => (t.usage > best.usage ? t : best)),
-    members: g.map((t) => t.id),
-  }))
+  const typeRepOf = (id: string) => typeRep.get(id) ?? id
+
+  const typeMembers = new Map<string, string[]>()
+  for (const t of inventory.type) {
+    const rep = typeRepOf(t.id)
+    ;(typeMembers.get(rep) ?? typeMembers.set(rep, []).get(rep)!).push(t.id)
+  }
+  const reps = [...typeMembers.entries()].map(([repId, members]) => ({ rep: typeById.get(repId)!, members }))
 
   // size scale from representative sizes
   const sizes = [...new Set(reps.map((r) => Math.round(r.rep.fontSize * 100) / 100))].sort((a, b) => a - b)
@@ -243,11 +297,21 @@ export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: Merge
 
   const usedTokenNames = new Set<string>()
   const textTokens: TextToken[] = reps
-    .sort((a, b) => b.rep.fontSize - a.rep.fontSize)
+    .sort((a, b) => b.rep.fontSize - a.rep.fontSize || b.rep.usage - a.rep.usage)
     .map(({ rep, members }) => {
       const sizeKey = sizeKeyOf.get(Math.round(rep.fontSize * 100) / 100)!
-      const strong = weightValue(rep.fontStyle) >= 600
-      const base = `${roleBand(rep.fontSize)}/${sizeKey}${strong ? '-strong' : ''}`
+      const famKey = familyKeyOf.get(rep.fontFamily)!
+      // Weight (≠ regular) and italic become name modifiers so each weight is a
+      // distinct token; the raw font NAME is never used (only the family key).
+      const mods: string[] = []
+      const wName = weightName(rep.fontStyle)
+      if (wName !== 'regular') mods.push(wName)
+      if (isItalic(rep.fontStyle)) mods.push('italic')
+      let role = `${roleBand(rep.fontSize)}/${sizeKey}`
+      if (mods.length) role += `-${mods.join('-')}`
+      // On collision (same role/size/weight across families) qualify with the
+      // family KEY (e.g. body/md-brand) — never the raw font name.
+      const base = usedTokenNames.has(role) ? `${role}-${famKey}` : role
 
       let lineHeightKey: string | undefined
       if (rep.lineHeight.unit !== 'AUTO') {

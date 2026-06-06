@@ -28,11 +28,12 @@ TYPOGRAPHY (axes are primitives, NEVER baked into names)
 - "fontFamilies": [{ "key": "sans"|"brand"|"mono"|..., "value": "<Figma family>" }]
 - "fontWeights": [{ "key": "regular"|"medium"|"semibold"|"bold"|..., "value": "<Figma style string>" }]
 - "fontSizes": [{ "key": "xs"|"sm"|"md"|"lg"|"xl"|"2xl"|..., "value": <px> }]
-- "textTokens": composites named ONLY "{role}/{size}" where role ∈ {display,heading,title,body,label,caption}; add "-strong" for an emphasised weight. Each references familyKey/weightKey/sizeKey and carries lineHeight + letterSpacing. Collapse accidental variants (same role/size differing only by family, line-height, or tracking) into ONE token. Do NOT put font family or weight words in the token name.
+- "textTokens": composites named "{role}/{size}" where role ∈ {display,heading,title,body,label,caption}. Keep EACH distinct weight and italic as its own token: append a weight modifier when the weight is not regular (e.g. body/md-medium, body/md-semibold, body/md-bold) and "-italic" for italic (e.g. body/md-bold-italic); regular upright stays unmodified. Each references familyKey/weightKey/sizeKey and carries lineHeight + letterSpacing.
 
 RULES
-- Use the suggestedMerges as candidates but apply judgment. Single mode (no light/dark).
-- Preserve lineHeight and letterSpacing unit+value exactly.
+- NEVER merge across font family, weight, or italic — those are different styles. Only collapse tokens that are identical in family+weight+italic+line-height+tracking and differ solely by a ≤1px size (use suggestedMerges as the candidates).
+- Never put a raw font-family name in a token name (use the family key, e.g. "-brand", only to disambiguate collisions).
+- Single mode (no light/dark). Preserve lineHeight and letterSpacing unit+value exactly.
 
 Return ONLY valid JSON in exactly this shape:
 {

@@ -1,8 +1,9 @@
 // Stage 1 — extraction. Runs in the sandbox (has `figma` access).
-// Walks the current page and produces the Inventory: unique colors (with usage
-// roles + sample locations) and per-segment typography tokens.
+// Walks the chosen scope (whole page or current selection), skipping hidden
+// subtrees, and produces the Inventory: unique colors (with usage roles +
+// sample locations) and per-segment typography tokens.
 
-import type { Inventory, RawColor, RawTextToken } from '../shared/types'
+import type { Inventory, RawColor, RawTextToken, ScanScope } from '../shared/types'
 
 function channelToHex(value: number): string {
   return Math.round(value * 255)
@@ -10,8 +11,10 @@ function channelToHex(value: number): string {
     .padStart(2, '0')
 }
 
-function rgbaToHex(color: RGB, opacity: number): string {
-  return `#${channelToHex(color.r)}${channelToHex(color.g)}${channelToHex(color.b)}${channelToHex(opacity)}`
+// Color identity is the opaque RGB triplet; opacity is tracked separately so
+// every stage (clustering, naming, validation, apply) agrees on a 6-digit hex.
+function rgbToHex(color: RGB): string {
+  return `#${channelToHex(color.r)}${channelToHex(color.g)}${channelToHex(color.b)}`
 }
 
 function lineHeightKey(lh: LineHeight): string {
@@ -22,9 +25,30 @@ function letterSpacingKey(ls: LetterSpacing): string {
   return `${ls.unit}:${Math.round(ls.value * 100) / 100}`
 }
 
-export function extractInventory(): Inventory {
+/** Depth-first walk that prunes hidden subtrees (a hidden parent hides all of
+ *  its descendants, so we never descend into one). */
+function collectVisible(node: BaseNode, out: SceneNode[], includeSelf: boolean): void {
+  if ('visible' in node && (node as SceneNode).visible === false) return
+  if (includeSelf && node.type !== 'PAGE' && node.type !== 'DOCUMENT') out.push(node as SceneNode)
+  if ('children' in node) {
+    for (const child of (node as ChildrenMixin).children) collectVisible(child, out, true)
+  }
+}
+
+function collectNodes(scope: ScanScope): SceneNode[] {
   const page = figma.currentPage
-  const nodes = page.findAll(() => true)
+  const out: SceneNode[] = []
+  if (scope === 'selection' && page.selection.length > 0) {
+    for (const sel of page.selection) collectVisible(sel, out, true)
+  } else {
+    collectVisible(page, out, false)
+  }
+  return out
+}
+
+export function extractInventory(scope: ScanScope = 'page'): Inventory {
+  const page = figma.currentPage
+  const nodes = collectNodes(scope)
 
   const colorMap = new Map<string, RawColor>()
   const typeMap = new Map<string, RawTextToken>()
@@ -47,7 +71,7 @@ export function extractInventory(): Inventory {
     for (const paint of paints) {
       if (paint.type === 'SOLID' && paint.visible !== false) {
         const op = paint.opacity ?? 1
-        addColor(rgbaToHex(paint.color, op), op, role, sample)
+        addColor(rgbToHex(paint.color), op, role, sample)
       }
     }
   }
@@ -116,7 +140,7 @@ export function extractInventory(): Inventory {
   const type = [...typeMap.values()].sort((a, b) => b.fontSize - a.fontSize || b.usage - a.usage)
 
   return {
-    meta: { pageName: page.name, nodesScanned: nodes.length, scope: 'page' },
+    meta: { pageName: page.name, nodesScanned: nodes.length, scope },
     colors,
     type,
   }

@@ -95,6 +95,7 @@ export async function clusterType(inventory: Inventory, sizeTolerance = DEFAULT_
       const b = tokens[j]
       const sameShape =
         a.fontFamily === b.fontFamily &&
+        a.fontStyle === b.fontStyle && // weight/italic must match — only size may differ
         lineHeightKey(a) === lineHeightKey(b) &&
         a.letterSpacing.unit === b.letterSpacing.unit &&
         a.letterSpacing.value === b.letterSpacing.value &&

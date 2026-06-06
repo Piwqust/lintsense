@@ -24,15 +24,6 @@ export function LayersIcon({ size = 56 }: { size?: number }) {
   )
 }
 
-export function DocsIcon({ size = 13 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round">
-      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-      <path d="M14 2v6h6" />
-    </svg>
-  )
-}
-
 export function SparkIcon({ size = 12 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor">
@@ -162,6 +153,9 @@ export function Stepper({
   const clamp = (v: number) => Math.min(max, Math.max(min, Math.round(v / step) * step))
   return (
     <div className="stepper">
+      <button type="button" className="step-btn" aria-label="Decrease" disabled={value <= min} onClick={() => onChange(clamp(value - step))}>
+        −
+      </button>
       <input
         value={value}
         inputMode="decimal"
@@ -170,6 +164,9 @@ export function Stepper({
           if (!Number.isNaN(n)) onChange(clamp(n))
         }}
       />
+      <button type="button" className="step-btn" aria-label="Increase" disabled={value >= max} onClick={() => onChange(clamp(value + step))}>
+        +
+      </button>
     </div>
   )
 }

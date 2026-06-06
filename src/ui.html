@@ -285,6 +285,26 @@
       .stepper .dash {
         color: var(--faint);
       }
+      .step-btn {
+        width: 26px;
+        height: 30px;
+        border: 1px solid var(--border);
+        background: var(--raised);
+        color: var(--text);
+        border-radius: var(--r-sm);
+        font-size: 15px;
+        line-height: 1;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .step-btn:hover {
+        border-color: var(--border-strong);
+      }
+      .step-btn:disabled {
+        opacity: 0.4;
+        cursor: default;
+      }
 
       /* buttons */
       .btn {
