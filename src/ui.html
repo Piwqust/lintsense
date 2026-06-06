@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+      :root {
+        --bg: #232323;
+        --panel: #2b2b2b;
+        --raised: #333333;
+        --input: #1d1d1d;
+        --seg: #1a1a1a;
+        --seg-active: #3d3d3d;
+        --border: rgba(255, 255, 255, 0.08);
+        --border-strong: rgba(255, 255, 255, 0.14);
+        --text: #f3f3f3;
+        --muted: #8a8a8a;
+        --faint: #5f5f5f;
+        --accent: #7cee4e;
+        --accent-press: #6cd842;
+        --on-accent: #11260a;
+        --danger: #ff6b6b;
+        --r-lg: 14px;
+        --r: 9px;
+        --r-sm: 6px;
+        --row-h: 32px;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body,
+      #root {
+        height: 100%;
+      }
+      body {
+        margin: 0;
+        font-family: Inter, -apple-system, "Segoe UI", Roboto, sans-serif;
+        font-size: 12px;
+        line-height: 1.35;
+        color: var(--text);
+        background: var(--panel);
+        -webkit-font-smoothing: antialiased;
+      }
+
+      ::-webkit-scrollbar {
+        width: 8px;
+      }
+      ::-webkit-scrollbar-thumb {
+        background: rgba(255, 255, 255, 0.12);
+        border-radius: 8px;
+      }
+
+      button {
+        font: inherit;
+        color: inherit;
+        cursor: pointer;
+      }
+      input,
+      select,
+      textarea {
+        font: inherit;
+      }
+
+      /* layout */
+      .app {
+        display: flex;
+        flex-direction: column;
+        height: 100%;
+      }
+      .header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 12px 14px;
+        border-bottom: 1px solid var(--border);
+        flex: 0 0 auto;
+      }
+      .header-left {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .gear {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 26px;
+        height: 26px;
+        border: none;
+        border-radius: var(--r-sm);
+        background: transparent;
+        color: var(--muted);
+      }
+      .gear:hover {
+        background: var(--raised);
+        color: var(--text);
+      }
+      .gear.active {
+        color: var(--accent);
+      }
+      .title {
+        font-weight: 600;
+        font-size: 13px;
+      }
+      .tabs {
+        display: flex;
+        gap: 4px;
+      }
+      .tab {
+        border: none;
+        background: transparent;
+        color: var(--muted);
+        padding: 4px 8px;
+        border-radius: var(--r-sm);
+        font-size: 12px;
+      }
+      .tab:hover {
+        color: var(--text);
+      }
+      .tab.active {
+        color: var(--text);
+        font-weight: 600;
+      }
+      .body {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        padding: 14px;
+      }
+      .footer {
+        flex: 0 0 auto;
+        display: flex;
+        gap: 8px;
+        padding: 12px 14px;
+        border-top: 1px solid var(--border);
+      }
+
+      /* section + rows */
+      .section {
+        color: var(--accent);
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+        margin: 16px 0 6px;
+      }
+      .section:first-child {
+        margin-top: 2px;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        min-height: var(--row-h);
+        padding: 3px 0;
+      }
+      .row-label {
+        color: var(--muted);
+        flex: 0 0 auto;
+      }
+      .row-control {
+        display: flex;
+        justify-content: flex-end;
+        min-width: 0;
+      }
+      .row .seg,
+      .row .select,
+      .row .field,
+      .row .stepper {
+        width: 188px;
+      }
+      .hint {
+        color: var(--faint);
+        font-size: 11px;
+        margin: 2px 0 0;
+      }
+
+      /* inputs */
+      .field {
+        background: var(--input);
+        border: 1px solid var(--border);
+        border-radius: var(--r-sm);
+        color: var(--text);
+        padding: 7px 9px;
+        width: 100%;
+        outline: none;
+      }
+      .field::placeholder {
+        color: var(--faint);
+      }
+      .field:focus {
+        border-color: var(--border-strong);
+      }
+      textarea.field {
+        resize: vertical;
+        min-height: 56px;
+        font-family: inherit;
+      }
+      .select {
+        position: relative;
+        background: var(--input);
+        border: 1px solid var(--border);
+        border-radius: var(--r-sm);
+        color: var(--text);
+        padding: 7px 28px 7px 9px;
+        width: 100%;
+        outline: none;
+        appearance: none;
+        background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'><path d='M1 1l4 4 4-4' stroke='%238a8a8a' stroke-width='1.5' fill='none' stroke-linecap='round'/></svg>");
+        background-repeat: no-repeat;
+        background-position: right 10px center;
+      }
+
+      /* segmented control */
+      .seg {
+        display: flex;
+        background: var(--seg);
+        border: 1px solid var(--border);
+        border-radius: var(--r-sm);
+        padding: 2px;
+        gap: 2px;
+      }
+      .seg-item {
+        flex: 1;
+        border: none;
+        background: transparent;
+        color: var(--muted);
+        padding: 5px 8px;
+        border-radius: 5px;
+        white-space: nowrap;
+        font-size: 11.5px;
+      }
+      .seg-item.active {
+        background: var(--seg-active);
+        color: var(--text);
+        font-weight: 600;
+      }
+
+      /* toggle */
+      .toggle {
+        width: 38px;
+        height: 22px;
+        border: none;
+        border-radius: 999px;
+        background: #4a4a4a;
+        position: relative;
+        transition: background 0.15s;
+      }
+      .toggle.on {
+        background: var(--accent);
+      }
+      .toggle .knob {
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 18px;
+        height: 18px;
+        border-radius: 50%;
+        background: #fff;
+        transition: transform 0.15s;
+      }
+      .toggle.on .knob {
+        transform: translateX(16px);
+      }
+
+      /* stepper */
+      .stepper {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        justify-content: flex-end;
+      }
+      .stepper input {
+        width: 44px;
+        text-align: center;
+        background: var(--input);
+        border: 1px solid var(--border);
+        border-radius: var(--r-sm);
+        color: var(--text);
+        padding: 6px 4px;
+        outline: none;
+      }
+      .stepper .dash {
+        color: var(--faint);
+      }
+
+      /* buttons */
+      .btn {
+        border: 1px solid var(--border);
+        background: var(--raised);
+        color: var(--text);
+        border-radius: var(--r);
+        padding: 9px 12px;
+        font-weight: 500;
+        flex: 1;
+        text-align: center;
+      }
+      .btn:hover {
+        border-color: var(--border-strong);
+      }
+      .btn-primary {
+        border: none;
+        background: var(--accent);
+        color: var(--on-accent);
+        border-radius: var(--r);
+        padding: 10px 14px;
+        font-weight: 700;
+        flex: 1;
+      }
+      .btn-primary:hover {
+        background: var(--accent-press);
+      }
+      .btn-primary:disabled {
+        opacity: 0.45;
+        cursor: default;
+      }
+      .btn-ghost {
+        border: none;
+        background: transparent;
+        color: var(--muted);
+        border-radius: var(--r-sm);
+        padding: 8px 10px;
+        flex: 0 0 auto;
+      }
+      .btn-ghost:hover {
+        color: var(--text);
+      }
+      .icon-btn {
+        flex: 0 0 auto;
+        width: 40px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      /* misc */
+      .chip {
+        font-size: 10.5px;
+        color: var(--muted);
+        background: var(--input);
+        border: 1px solid var(--border);
+        padding: 2px 7px;
+        border-radius: 999px;
+        white-space: nowrap;
+      }
+      .summary {
+        color: var(--muted);
+        font-size: 11px;
+        margin-bottom: 4px;
+      }
+      .swatch-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, 46px);
+        gap: 8px;
+      }
+      .swatch {
+        height: 34px;
+        border-radius: var(--r-sm);
+        border: 1px solid var(--border);
+      }
+      .swatch-cap {
+        font-size: 9px;
+        color: var(--faint);
+        text-align: center;
+        margin-top: 3px;
+      }
+      .dot {
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        border: 1px solid var(--border);
+        flex: 0 0 auto;
+      }
+      .token-row {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        padding: 5px 0;
+        border-bottom: 1px solid var(--border);
+      }
+      .name-input {
+        flex: 1;
+        min-width: 0;
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: var(--r-sm);
+        color: var(--text);
+        padding: 4px 6px;
+        outline: none;
+      }
+      .name-input:hover {
+        border-color: var(--border);
+      }
+      .name-input:focus {
+        border-color: var(--border-strong);
+        background: var(--input);
+      }
+      .merge-row {
+        display: flex;
+        gap: 10px;
+        align-items: flex-start;
+        padding: 9px 0;
+        border-bottom: 1px solid var(--border);
+      }
+      .merge-row input[type="checkbox"] {
+        margin-top: 2px;
+        accent-color: var(--accent);
+      }
+      .stat-row {
+        display: flex;
+        justify-content: space-between;
+        padding: 6px 0;
+        border-bottom: 1px solid var(--border);
+      }
+      .stat-row .v {
+        color: var(--text);
+        font-weight: 600;
+      }
+      .banner {
+        background: rgba(255, 107, 107, 0.12);
+        color: var(--danger);
+        border-radius: var(--r-sm);
+        padding: 8px 10px;
+        font-size: 11px;
+        margin-bottom: 10px;
+      }
+
+      /* brand mark */
+      .wordmark {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-weight: 600;
+        font-size: 13px;
+      }
+      .mark {
+        width: 20px;
+        height: 20px;
+        border-radius: 6px;
+        background: var(--accent);
+        color: var(--on-accent);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      /* step rail */
+      .rail {
+        display: flex;
+        align-items: center;
+        padding: 11px 14px 3px;
+        flex: 0 0 auto;
+      }
+      .rail-step {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+      }
+      .rail-num {
+        width: 20px;
+        height: 20px;
+        border-radius: 50%;
+        border: 1.5px solid var(--border-strong);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 10px;
+        color: var(--muted);
+        flex: 0 0 auto;
+      }
+      .rail-label {
+        font-size: 11px;
+        color: var(--faint);
+        white-space: nowrap;
+      }
+      .rail-step.active .rail-num {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: var(--on-accent);
+        font-weight: 700;
+      }
+      .rail-step.active .rail-label {
+        color: var(--text);
+        font-weight: 600;
+      }
+      .rail-step.done .rail-num {
+        border-color: var(--accent);
+        color: var(--accent);
+      }
+      .rail-step.done .rail-label {
+        color: var(--muted);
+      }
+      .rail-line {
+        flex: 1;
+        height: 1.5px;
+        background: var(--border);
+        margin: 0 7px;
+        min-width: 8px;
+      }
+      .rail-line.done {
+        background: var(--accent);
+        opacity: 0.45;
+      }
+
+      /* empty state */
+      .empty {
+        border: 1px dashed var(--border-strong);
+        border-radius: var(--r-lg);
+        padding: 34px 22px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 12px;
+        text-align: center;
+        margin-top: 8px;
+      }
+      .empty-icon {
+        width: 58px;
+        height: 58px;
+        border-radius: 16px;
+        background: rgba(124, 238, 78, 0.12);
+        color: var(--accent);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .empty h2 {
+        font-size: 14px;
+        margin: 0;
+        font-weight: 600;
+      }
+      .empty p {
+        margin: 0;
+        color: var(--muted);
+        max-width: 250px;
+      }
+
+      /* grouped settings card */
+      .card {
+        background: rgba(255, 255, 255, 0.02);
+        border: 1px solid var(--border);
+        border-radius: var(--r);
+        padding: 2px 12px 8px;
+        margin-bottom: 6px;
+      }
+      .center {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+        gap: 12px;
+        padding: 28px 16px;
+      }
+      .big-check {
+        width: 52px;
+        height: 52px;
+        border-radius: 50%;
+        background: var(--accent);
+        color: var(--on-accent);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <!--SCRIPT-->
+  </body>
+</html>

@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(cd \"C:\\\\Users\\\\wheny\\\\Desktop\\\\CODE\" && ls -la)",
+      "WebSearch",
+      "WebFetch(domain:developers.figma.com)",
+      "WebFetch(domain:www.figma.com)",
+      "WebFetch(domain:evilmartians.com)",
+      "WebFetch(domain:medium.com)",
+      "WebFetch(domain:github.com)",
+      "WebFetch(domain:thedesignsystem.guide)"
+    ]
+  }
+}

@@ -1,0 +1,134 @@
+// Stage 2 — deterministic clustering (runs in the UI, pure logic).
+// Colors: union nearby colors by CIEDE2000 distance.
+// Type: union tokens that share family/line-height/spacing/case and differ by
+// at most a pixel in size. The result is the set of "merge candidate" groups.
+
+import type { Inventory, MergeGroup, RawTextToken } from '../shared/types'
+import { deltaE2000 } from './color'
+
+export const DEFAULT_DELTA_E = 2.0
+export const DEFAULT_SIZE_TOLERANCE = 1
+
+class UnionFind {
+  private parent: number[]
+  constructor(n: number) {
+    this.parent = Array.from({ length: n }, (_, i) => i)
+  }
+  find(i: number): number {
+    while (this.parent[i] !== i) {
+      this.parent[i] = this.parent[this.parent[i]]
+      i = this.parent[i]
+    }
+    return i
+  }
+  union(a: number, b: number): void {
+    this.parent[this.find(a)] = this.find(b)
+  }
+}
+
+function groupsFromUnionFind<T>(items: T[], uf: UnionFind): T[][] {
+  const buckets = new Map<number, T[]>()
+  items.forEach((item, i) => {
+    const root = uf.find(i)
+    const bucket = buckets.get(root)
+    if (bucket) bucket.push(item)
+    else buckets.set(root, [item])
+  })
+  return [...buckets.values()]
+}
+
+export async function clusterColors(inventory: Inventory, threshold = DEFAULT_DELTA_E): Promise<MergeGroup[]> {
+  const colors = inventory.colors
+  const uf = new UnionFind(colors.length)
+  const distance: number[][] = colors.map(() => [])
+
+  let ops = 0
+  for (let i = 0; i < colors.length; i++) {
+    for (let j = i + 1; j < colors.length; j++) {
+      const d = deltaE2000(colors[i].hex, colors[j].hex)
+      distance[i][j] = d
+      if (d < threshold) uf.union(i, j)
+      
+      ops++
+      if (ops > 1000) {
+        await new Promise(r => setTimeout(r, 0))
+        ops = 0
+      }
+    }
+  }
+
+  const groups: MergeGroup[] = []
+  let seq = 0
+  for (const group of groupsFromUnionFind(colors.map((c, i) => ({ c, i })), uf)) {
+    if (group.length < 2) continue
+    let maxD = 0
+    for (let x = 0; x < group.length; x++) {
+      for (let y = x + 1; y < group.length; y++) {
+        const a = Math.min(group[x].i, group[y].i)
+        const b = Math.max(group[x].i, group[y].i)
+        maxD = Math.max(maxD, distance[a][b])
+      }
+    }
+    groups.push({
+      id: `g${seq++}`,
+      kind: 'color',
+      members: group.map((g) => g.c.id),
+      reason: `ΔE ≤ ${maxD.toFixed(1)} (near-identical)`,
+      metric: Number(maxD.toFixed(2)),
+    })
+  }
+  return groups
+}
+
+function lineHeightKey(t: RawTextToken): string {
+  return t.lineHeight.unit === 'AUTO' ? 'AUTO' : `${t.lineHeight.unit}:${t.lineHeight.value}`
+}
+
+export async function clusterType(inventory: Inventory, sizeTolerance = DEFAULT_SIZE_TOLERANCE): Promise<MergeGroup[]> {
+  const tokens = inventory.type
+  const uf = new UnionFind(tokens.length)
+
+  let ops = 0
+  for (let i = 0; i < tokens.length; i++) {
+    for (let j = i + 1; j < tokens.length; j++) {
+      const a = tokens[i]
+      const b = tokens[j]
+      const sameShape =
+        a.fontFamily === b.fontFamily &&
+        lineHeightKey(a) === lineHeightKey(b) &&
+        a.letterSpacing.unit === b.letterSpacing.unit &&
+        a.letterSpacing.value === b.letterSpacing.value &&
+        a.textCase === b.textCase
+      if (sameShape && Math.abs(a.fontSize - b.fontSize) <= sizeTolerance) {
+        uf.union(i, j)
+      }
+      
+      ops++
+      if (ops > 5000) {
+        await new Promise(r => setTimeout(r, 0))
+        ops = 0
+      }
+    }
+  }
+
+  const groups: MergeGroup[] = []
+  let seq = 0
+  for (const group of groupsFromUnionFind(tokens.map((t, i) => ({ t, i })), uf)) {
+    if (group.length < 2) continue
+    const sizes = group.map((g) => g.t.fontSize).sort((a, b) => a - b)
+    groups.push({
+      id: `tg${seq++}`,
+      kind: 'type',
+      members: group.map((g) => g.t.id),
+      reason: `${group[0].t.fontFamily}, sizes ${sizes.join('/')}px`,
+      metric: sizes[sizes.length - 1] - sizes[0],
+    })
+  }
+  return groups
+}
+
+export async function clusterAll(inventory: Inventory, deltaE = DEFAULT_DELTA_E): Promise<MergeGroup[]> {
+  const colors = await clusterColors(inventory, deltaE)
+  const types = await clusterType(inventory)
+  return [...colors, ...types]
+}

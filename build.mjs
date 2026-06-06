@@ -1,0 +1,54 @@
+import * as esbuild from 'esbuild'
+import { readFile, writeFile, mkdir } from 'node:fs/promises'
+
+const watch = process.argv.includes('--watch')
+
+// Figma's UI is a sandboxed iframe with no server to load external scripts from,
+// so the bundled UI JS must be inlined into a single HTML file.
+const htmlInlinePlugin = {
+  name: 'html-inline',
+  setup(build) {
+    build.onEnd(async (result) => {
+      if (result.errors.length) return
+      const js = result.outputFiles?.find((f) => f.path.endsWith('.js'))?.text ?? ''
+      const template = await readFile('src/ui.html', 'utf8')
+      await mkdir('dist', { recursive: true })
+      await writeFile('dist/ui.html', template.replace('<!--SCRIPT-->', `<script>${js}</script>`))
+      console.log('built dist/ui.html')
+    })
+  },
+}
+
+const codeCtx = await esbuild.context({
+  entryPoints: ['src/code.ts'],
+  bundle: true,
+  outfile: 'dist/code.js',
+  target: 'es2017',
+  format: 'iife',
+  logLevel: 'info',
+})
+
+const uiCtx = await esbuild.context({
+  entryPoints: ['src/ui.tsx'],
+  bundle: true,
+  write: false, // keep output in memory so the inline plugin can read it
+  outfile: 'dist/ui.js',
+  target: 'es2017',
+  format: 'iife',
+  jsx: 'automatic',
+  define: { 'process.env.NODE_ENV': watch ? '"development"' : '"production"' },
+  plugins: [htmlInlinePlugin],
+  logLevel: 'info',
+})
+
+if (watch) {
+  await codeCtx.watch()
+  await uiCtx.watch()
+  console.log('LintSense: watching for changes...')
+} else {
+  await codeCtx.rebuild()
+  await uiCtx.rebuild()
+  await codeCtx.dispose()
+  await uiCtx.dispose()
+  console.log('LintSense: build complete')
+}

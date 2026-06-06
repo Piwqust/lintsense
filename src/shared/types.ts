@@ -1,0 +1,154 @@
+// Core data contracts shared across the sandbox and UI.
+// These mirror the documented pipeline: Inventory (extraction) -> MergeGroups
+// (clustering) -> DesignSystem (AI/heuristic output) -> ApplyResult.
+
+/** Figma line-height: a pixel/percent value, or AUTO. */
+export type LineHeight =
+  | { readonly unit: 'PIXELS' | 'PERCENT'; readonly value: number }
+  | { readonly unit: 'AUTO' }
+
+/** Figma letter-spacing: always a pixel/percent value. */
+export interface LetterSpacing {
+  readonly unit: 'PIXELS' | 'PERCENT'
+  readonly value: number
+}
+
+// ---------------------------------------------------------------------------
+// Stage 1 — extraction inventory
+// ---------------------------------------------------------------------------
+
+export interface RawColor {
+  id: string // 'c0'
+  hex: string // '#2d6cdf'
+  opacity: number
+  usage: { fill: number; stroke: number; text: number }
+  samples: string[] // node names where it appears
+}
+
+export interface RawTextToken {
+  id: string // 't0'
+  fontFamily: string
+  fontStyle: string
+  fontSize: number
+  lineHeight: LineHeight
+  letterSpacing: LetterSpacing
+  textCase: string
+  textDecoration: string
+  usage: number
+  samples: string[]
+}
+
+export interface Inventory {
+  meta: { pageName: string; nodesScanned: number; scope: string }
+  colors: RawColor[]
+  type: RawTextToken[]
+}
+
+// ---------------------------------------------------------------------------
+// Stage 2 — clustering
+// ---------------------------------------------------------------------------
+
+export interface MergeGroup {
+  id: string // 'g0'
+  kind: 'color' | 'type'
+  members: string[] // RawColor/RawTextToken ids
+  reason: string
+  metric?: number // e.g. max ΔE within the group
+}
+
+// ---------------------------------------------------------------------------
+// Stage 3 — design system (AI output or heuristic fallback)
+//
+// Two-tier, two-collection model:
+//   Primitives collection — raw values, hidden from publishing:
+//     colorPrimitives  (neutral/0..1000, blue/500, …)
+//     fontFamilies / fontWeights / fontSizes  (the typography axes)
+//   Semantic collection — the tokens designers actually use:
+//     semanticColors   (aliases pointing at a color primitive)
+//     textTokens       (role/size composites that reference the font axes)
+// ---------------------------------------------------------------------------
+
+/** Tier-1 raw color, e.g. { name: 'blue/500', value: '#0088ff' }. */
+export interface ColorPrimitive {
+  name: string
+  value: string // hex
+  fromIds: string[] // RawColor ids collapsed here
+}
+
+/** Tier-2 semantic color: a role name aliased to a primitive by name. */
+export interface SemanticColor {
+  name: string // 'brand/primary', 'text/default'
+  alias: string // a ColorPrimitive.name, e.g. 'blue/500'
+}
+
+/** Typography axis primitives (kept out of token names). */
+export interface FontFamilyToken {
+  key: string // 'sans', 'brand', 'mono'
+  value: string // Figma font family, e.g. 'SF Pro'
+}
+export interface FontWeightToken {
+  key: string // 'regular', 'medium', 'semibold', 'bold', 'heavy'
+  value: string // Figma font style string, e.g. 'Semibold'
+}
+export interface FontSizeToken {
+  key: string // 'xs', 'sm', 'md', 'lg', 'xl', '2xl', …
+  value: number
+}
+export interface LineHeightToken {
+  key: string
+  value: number // only support numeric line heights as variables for now
+}
+export interface LetterSpacingToken {
+  key: string
+  value: number
+}
+
+/**
+ * A composite text style named only by role/size. The *Key fields reference the
+ * typography primitives (for variable binding); fontFamily/fontStyle/fontSize
+ * are the resolved literal values (for rendering + loadFontAsync), filled in
+ * from the primitive tables at parse/generate time so they always match.
+ */
+export interface TextToken {
+  name: string // 'body/md', 'heading/lg', 'body/md-strong'
+  fromIds: string[]
+  familyKey: string // -> FontFamilyToken.key
+  weightKey: string // -> FontWeightToken.key
+  sizeKey: string // -> FontSizeToken.key
+  lineHeightKey?: string
+  letterSpacingKey?: string
+  fontFamily: string // resolved literal
+  fontStyle: string // resolved literal (Figma style string)
+  fontSize: number // resolved literal
+  lineHeight: LineHeight
+  letterSpacing: LetterSpacing
+  textCase?: string
+  textDecoration?: string
+}
+
+export interface DesignSystem {
+  colorPrimitives: ColorPrimitive[]
+  semanticColors: SemanticColor[]
+  fontFamilies: FontFamilyToken[]
+  fontWeights: FontWeightToken[]
+  fontSizes: FontSizeToken[]
+  lineHeights?: LineHeightToken[]
+  letterSpacings?: LetterSpacingToken[]
+  textTokens: TextToken[]
+}
+
+// ---------------------------------------------------------------------------
+// Stage 5 — apply result
+// ---------------------------------------------------------------------------
+
+export interface ApplyOptions {
+  hidePrimitives: boolean
+}
+
+export interface ApplyResult {
+  collections: number
+  variables: number
+  paintStyles: number
+  textStyles: number
+  errors: string[]
+}

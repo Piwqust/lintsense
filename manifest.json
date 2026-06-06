@@ -1,0 +1,12 @@
+{
+  "name": "LintSense",
+  "id": "lintsense-dev-0001",
+  "api": "1.0.0",
+  "main": "dist/code.js",
+  "ui": "dist/ui.html",
+  "editorType": ["figma"],
+  "networkAccess": {
+    "allowedDomains": ["none"],
+    "reasoning": "v1 (copy-paste AI mode) makes no network requests. API/local backends in a later version will add their own domains here."
+  }
+}
