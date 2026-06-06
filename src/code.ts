@@ -29,7 +29,7 @@ figma.ui.onmessage = async (message: UIToPlugin) => {
   try {
     switch (message.type) {
       case 'scan':
-        post({ type: 'inventory', inventory: extractInventory(message.scope ?? 'page') })
+        post({ type: 'inventory', inventory: await extractInventory(message.scope ?? 'page') })
         break
       case 'apply': {
         const result = await applySystem(message.system, message.options)

@@ -1,7 +1,8 @@
 // Stage 1 — extraction. Runs in the sandbox (has `figma` access).
-// Walks the chosen scope (whole page or current selection), skipping hidden
-// subtrees, and produces the Inventory: unique colors (with usage roles +
-// sample locations) and per-segment typography tokens.
+// Walks the chosen scope (whole page, current selection, or the whole file),
+// skipping hidden subtrees, and produces the Inventory: unique colors (with
+// usage roles, sample locations, and the pages they appear on) and per-segment
+// typography tokens.
 
 import type { Inventory, RawColor, RawTextToken, ScanScope } from '../shared/types'
 
@@ -35,36 +36,32 @@ function collectVisible(node: BaseNode, out: SceneNode[], includeSelf: boolean):
   }
 }
 
-function collectNodes(scope: ScanScope): SceneNode[] {
-  const page = figma.currentPage
+function selectionNodes(): SceneNode[] {
   const out: SceneNode[] = []
-  if (scope === 'selection' && page.selection.length > 0) {
-    for (const sel of page.selection) collectVisible(sel, out, true)
-  } else {
-    collectVisible(page, out, false)
-  }
+  for (const sel of figma.currentPage.selection) collectVisible(sel, out, true)
   return out
 }
 
-export function extractInventory(scope: ScanScope = 'page'): Inventory {
-  const page = figma.currentPage
-  const nodes = collectNodes(scope)
-
+export async function extractInventory(scope: ScanScope = 'page'): Promise<Inventory> {
   const colorMap = new Map<string, RawColor>()
   const typeMap = new Map<string, RawTextToken>()
   let colorSeq = 0
   let typeSeq = 0
+  let activePage = figma.currentPage.name
+
+  function pushUnique(arr: string[], value: string, cap = 3) {
+    if (value && arr.length < cap && !arr.includes(value)) arr.push(value)
+  }
 
   function addColor(hex: string, opacity: number, role: 'fill' | 'stroke' | 'text', sample: string) {
     let entry = colorMap.get(hex)
     if (!entry) {
-      entry = { id: `c${colorSeq++}`, hex, opacity, usage: { fill: 0, stroke: 0, text: 0 }, samples: [] }
+      entry = { id: `c${colorSeq++}`, hex, opacity, usage: { fill: 0, stroke: 0, text: 0 }, samples: [], pages: [] }
       colorMap.set(hex, entry)
     }
     entry.usage[role]++
-    if (sample && entry.samples.length < 3 && !entry.samples.includes(sample)) {
-      entry.samples.push(sample)
-    }
+    pushUnique(entry.samples, sample)
+    pushUnique(entry.pages!, activePage, 12)
   }
 
   // Pulls every concrete color out of a paint list: solid fills *and* each stop
@@ -99,74 +96,99 @@ export function extractInventory(scope: ScanScope = 'page'): Inventory {
     }
   }
 
-  for (const node of nodes) {
-    if (node.type !== 'TEXT' && 'fills' in node && Array.isArray(node.fills)) {
-      collectPaints(node.fills, 'fill', node.name)
-    }
-    if ('strokes' in node && Array.isArray(node.strokes)) {
-      collectPaints(node.strokes, 'stroke', node.name)
-    }
-    if ('effects' in node && Array.isArray(node.effects)) {
-      collectEffects(node.effects, node.name)
-    }
+  function processNodes(nodes: SceneNode[]) {
+    for (const node of nodes) {
+      if (node.type !== 'TEXT' && 'fills' in node && Array.isArray(node.fills)) {
+        collectPaints(node.fills, 'fill', node.name)
+      }
+      if ('strokes' in node && Array.isArray(node.strokes)) {
+        collectPaints(node.strokes, 'stroke', node.name)
+      }
+      if ('effects' in node && Array.isArray(node.effects)) {
+        collectEffects(node.effects, node.name)
+      }
 
-    if (node.type === 'TEXT') {
-      const segments = node.getStyledTextSegments([
-        'fontName',
-        'fontSize',
-        'lineHeight',
-        'letterSpacing',
-        'textCase',
-        'textDecoration',
-        'fills',
-      ])
-      for (const seg of segments) {
-        if (Array.isArray(seg.fills)) {
-          collectPaints(seg.fills, 'text', node.name)
-        }
-
-        const roundedSize = Math.round(seg.fontSize * 100) / 100
-        const key = [
-          seg.fontName.family,
-          seg.fontName.style,
-          roundedSize,
-          lineHeightKey(seg.lineHeight),
-          letterSpacingKey(seg.letterSpacing),
-          seg.textCase,
-          seg.textDecoration,
-        ].join('|')
-
-        let token = typeMap.get(key)
-        if (!token) {
-          token = {
-            id: `t${typeSeq++}`,
-            fontFamily: seg.fontName.family,
-            fontStyle: seg.fontName.style,
-            fontSize: roundedSize,
-            lineHeight: seg.lineHeight,
-            letterSpacing: seg.letterSpacing,
-            textCase: String(seg.textCase),
-            textDecoration: String(seg.textDecoration),
-            usage: 0,
-            samples: [],
+      if (node.type === 'TEXT') {
+        const segments = node.getStyledTextSegments([
+          'fontName',
+          'fontSize',
+          'lineHeight',
+          'letterSpacing',
+          'textCase',
+          'textDecoration',
+          'fills',
+        ])
+        for (const seg of segments) {
+          if (Array.isArray(seg.fills)) {
+            collectPaints(seg.fills, 'text', node.name)
           }
-          typeMap.set(key, token)
-        }
-        token.usage++
-        if (token.samples.length < 3 && !token.samples.includes(node.name)) {
-          token.samples.push(node.name)
+
+          const roundedSize = Math.round(seg.fontSize * 100) / 100
+          const key = [
+            seg.fontName.family,
+            seg.fontName.style,
+            roundedSize,
+            lineHeightKey(seg.lineHeight),
+            letterSpacingKey(seg.letterSpacing),
+            seg.textCase,
+            seg.textDecoration,
+          ].join('|')
+
+          let token = typeMap.get(key)
+          if (!token) {
+            token = {
+              id: `t${typeSeq++}`,
+              fontFamily: seg.fontName.family,
+              fontStyle: seg.fontName.style,
+              fontSize: roundedSize,
+              lineHeight: seg.lineHeight,
+              letterSpacing: seg.letterSpacing,
+              textCase: String(seg.textCase),
+              textDecoration: String(seg.textDecoration),
+              usage: 0,
+              samples: [],
+              pages: [],
+            }
+            typeMap.set(key, token)
+          }
+          token.usage++
+          pushUnique(token.samples, node.name)
+          pushUnique(token.pages!, activePage, 12)
         }
       }
     }
   }
 
-  const colors = [...colorMap.values()].sort(
-    (a, b) => totalUsage(b) - totalUsage(a),
-  )
+  // Walk the chosen scope, tagging everything with the page it came from.
+  const scannedPages: string[] = []
+  let nodesScanned = 0
+  if (scope === 'file') {
+    await figma.loadAllPagesAsync()
+    for (const page of figma.root.children) {
+      activePage = page.name
+      const nodes: SceneNode[] = []
+      collectVisible(page, nodes, false)
+      processNodes(nodes)
+      scannedPages.push(page.name)
+      nodesScanned += nodes.length
+    }
+  } else {
+    activePage = figma.currentPage.name
+    const nodes = scope === 'selection' && figma.currentPage.selection.length > 0 ? selectionNodes() : (() => {
+      const out: SceneNode[] = []
+      collectVisible(figma.currentPage, out, false)
+      return out
+    })()
+    processNodes(nodes)
+    scannedPages.push(figma.currentPage.name)
+    nodesScanned = nodes.length
+  }
+
+  const colors = [...colorMap.values()].sort((a, b) => totalUsage(b) - totalUsage(a))
   const type = [...typeMap.values()].sort((a, b) => b.fontSize - a.fontSize || b.usage - a.usage)
 
   return {
-    meta: { pageName: page.name, nodesScanned: nodes.length, scope },
+    meta: { pageName: figma.currentPage.name, nodesScanned, scope, pages: scannedPages },
     colors,
     type,
   }

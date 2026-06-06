@@ -3,6 +3,7 @@ import { contrastRatio, deltaE2000, hexToOklch } from '../src/core/color'
 import { clusterAll } from '../src/core/cluster'
 import { estimateResult } from '../src/core/estimate'
 import { buildHeuristicSystem } from '../src/core/heuristic'
+import { annotatePages } from '../src/core/pages'
 import { parseSystem } from '../src/core/prompt'
 import { groupByHue, groupPrimitives } from '../src/core/ramp'
 import { validateSystem, validateTokenName } from '../src/core/validate'
@@ -167,6 +168,25 @@ const inv: Inventory = {
   check('estimate matches built system counts', est.primitives === system.colorPrimitives.length && est.text === system.textTokens.length)
   const estNoSem = estimateResult(inv, groups, false)
   check('estimate honors semantic=off', estNoSem.semantic === 0)
+
+  // --- page provenance annotation (new) ---
+  const invPages: Inventory = {
+    meta: { pageName: 'Home', nodesScanned: 4, scope: 'file', pages: ['Home', 'Checkout'] },
+    colors: [
+      { id: 'p0', hex: '#2d6cdf', opacity: 1, usage: { fill: 5, stroke: 0, text: 0 }, samples: [], pages: ['Home'] },
+      { id: 'p1', hex: '#ffffff', opacity: 1, usage: { fill: 9, stroke: 0, text: 0 }, samples: [], pages: ['Home', 'Checkout'] },
+    ],
+    type: [
+      { id: 'tp0', fontFamily: 'Inter', fontStyle: 'Regular', fontSize: 16, lineHeight: { unit: 'AUTO' }, letterSpacing: { unit: 'PERCENT', value: 0 }, textCase: 'ORIGINAL', textDecoration: 'NONE', usage: 10, samples: [], pages: ['Checkout'] },
+    ],
+  }
+  const gP = await clusterAll(invPages)
+  const sysP = annotatePages(buildHeuristicSystem(invPages, gP), invPages)
+  const whitePrim = sysP.colorPrimitives.find((p) => p.value === '#ffffff')
+  check('shared color tagged with both pages', !!whitePrim && whitePrim.pages!.includes('Home') && whitePrim.pages!.includes('Checkout'))
+  const bluePrim = sysP.colorPrimitives.find((p) => p.value === '#2d6cdf')
+  check('page-specific color tagged with its page only', !!bluePrim && bluePrim.pages!.length === 1 && bluePrim.pages![0] === 'Home')
+  check('text token carries its page', sysP.textTokens.some((t) => (t.pages ?? []).includes('Checkout')))
 
   console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
   process.exit(failed === 0 ? 0 : 1)

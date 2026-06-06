@@ -3,7 +3,7 @@
 // (clustering) -> DesignSystem (AI/heuristic output) -> ApplyResult.
 
 /** Where a scan reads nodes from. */
-export type ScanScope = 'page' | 'selection'
+export type ScanScope = 'page' | 'selection' | 'file'
 
 /** Persisted plugin settings (stored via figma.clientStorage). */
 export interface PluginSettings {
@@ -45,6 +45,7 @@ export interface RawColor {
   opacity: number
   usage: { fill: number; stroke: number; text: number }
   samples: string[] // node names where it appears
+  pages?: string[] // page names where it appears (set during extraction)
 }
 
 export interface RawTextToken {
@@ -58,10 +59,11 @@ export interface RawTextToken {
   textDecoration: string
   usage: number
   samples: string[]
+  pages?: string[] // page names where it appears (set during extraction)
 }
 
 export interface Inventory {
-  meta: { pageName: string; nodesScanned: number; scope: string }
+  meta: { pageName: string; nodesScanned: number; scope: string; pages?: string[] }
   colors: RawColor[]
   type: RawTextToken[]
 }
@@ -95,6 +97,7 @@ export interface ColorPrimitive {
   name: string
   value: string // hex
   fromIds: string[] // RawColor ids collapsed here
+  pages?: string[] // pages this color appears on (filled by annotatePages)
 }
 
 /** Tier-2 semantic color: a role name aliased to a primitive by name. */
@@ -146,6 +149,7 @@ export interface TextToken {
   letterSpacing: LetterSpacing
   textCase?: string
   textDecoration?: string
+  pages?: string[] // pages this text style appears on (filled by annotatePages)
 }
 
 export interface DesignSystem {
@@ -169,6 +173,8 @@ export interface ApplyOptions {
   rebindLayers?: boolean
   /** ΔE tolerance used when matching a layer's color to a primitive. */
   mergeDeltaE?: number
+  /** Rebind across every page in the file (set for a whole-file scan). */
+  rebindAllPages?: boolean
 }
 
 export interface ApplyResult {

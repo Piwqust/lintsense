@@ -10,6 +10,7 @@ import { contrastRatio } from './core/color'
 import { estimateResult } from './core/estimate'
 import { toDTCG } from './core/export'
 import { buildHeuristicSystem } from './core/heuristic'
+import { annotatePages } from './core/pages'
 import { buildPrompt, parseSystem } from './core/prompt'
 import { groupByHue, groupPrimitives } from './core/ramp'
 import { validateSystem } from './core/validate'
@@ -191,7 +192,10 @@ function App() {
     finalize(buildHeuristicSystem(inventory, acceptedGroups))
   }
   function finalize(s: DesignSystem) {
-    setSystem(settings.semantic ? s : { ...s, semanticColors: [] })
+    const scoped = settings.semantic ? s : { ...s, semanticColors: [] }
+    // Tag each token with the pages it came from (written to variable/style
+    // descriptions on apply) so the system carries a page-by-page breakdown.
+    setSystem(inventory ? annotatePages(scoped, inventory) : scoped)
     setStage('refine')
   }
   function apply() {
@@ -200,7 +204,12 @@ function App() {
     post({
       type: 'apply',
       system,
-      options: { hidePrimitives: settings.hidePrimitives, rebindLayers: settings.rebindLayers, mergeDeltaE: settings.mergeDeltaE },
+      options: {
+        hidePrimitives: settings.hidePrimitives,
+        rebindLayers: settings.rebindLayers,
+        mergeDeltaE: settings.mergeDeltaE,
+        rebindAllPages: inventory?.meta.scope === 'file',
+      },
     })
   }
   function reset() {
@@ -437,6 +446,7 @@ function Scan({
               options={[
                 { label: t('scopePage'), value: 'page' },
                 { label: t('scopeSelection'), value: 'selection' },
+                { label: t('scopeFile'), value: 'file' },
               ]}
             />
             <div className={`count-badge${selectionEmpty ? ' warn' : ''}`}>
@@ -444,7 +454,9 @@ function Scan({
                 ? selectionEmpty
                   ? t('selectionEmpty')
                   : t('selectionCount', { n: selCount })
-                : t('wholePageHint')}
+                : scope === 'file'
+                  ? t('fileHint')
+                  : t('wholePageHint')}
             </div>
           </div>
           {hasLastRun && <div className="last-run">{t('lastRun', { c: settings.lastColors, t: settings.lastType })}</div>}
@@ -485,6 +497,15 @@ function Review(props: {
   const typeById = useMemo(() => new Map(inventory.type.map((tk) => [tk.id, tk])), [inventory])
   const hueGroups = useMemo(() => groupByHue(inventory.colors), [inventory])
   const est = useMemo(() => estimateResult(inventory, acceptedGroups, semantic), [inventory, acceptedGroups, semantic])
+  const pageStats = useMemo(() => {
+    const pages = inventory.meta.pages ?? []
+    if (pages.length <= 1) return []
+    return pages.map((p) => ({
+      name: p,
+      colors: inventory.colors.filter((c) => (c.pages ?? []).includes(p)).length,
+      type: inventory.type.filter((tk) => (tk.pages ?? []).includes(p)).length,
+    }))
+  }, [inventory])
 
   const empty = inventory.colors.length === 0 && inventory.type.length === 0
   if (empty) {
@@ -509,12 +530,28 @@ function Review(props: {
         <div className="summary">
           <b>{inventory.meta.pageName}</b> · {t('reviewCounts', { colors: inventory.colors.length, type: inventory.type.length })}
         </div>
-        <div className="preflight" style={{ marginBottom: 14 }}>
+        <div className="preflight" style={{ marginBottom: pageStats.length ? 8 : 14 }}>
           <div className="stat" style={{ borderBottom: 'none', padding: '4px 0' }}>
             <span className="k">{t('willProduce')}</span>
             <span className="v">{t('estimate', { p: est.primitives, s: est.semantic, t: est.text })}</span>
           </div>
         </div>
+
+        {pageStats.length > 0 && (
+          <div className="preflight" style={{ marginBottom: 14 }}>
+            <div className="section" style={{ margin: '2px 0 2px' }}>
+              {t('byPage')} · {pageStats.length}
+            </div>
+            {pageStats.map((p) => (
+              <div key={p.name} className="stat">
+                <span className="k" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.name}</span>
+                <span className="v" style={{ fontWeight: 500, flex: '0 0 auto', marginLeft: 8 }}>
+                  {t('pageRow', { c: p.colors, t: p.type })}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
 
         {inventory.colors.length > 0 && (
           <>

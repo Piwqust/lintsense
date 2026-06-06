@@ -69,6 +69,7 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
       }
       v.setValueForMode(pMode, hexToRgba(prim.value))
       v.hiddenFromPublishing = hidePrimitives
+      if (prim.pages && prim.pages.length) v.description = `Used on: ${prim.pages.join(', ')}`
       colorVars.set(prim.name, v)
     } catch (err) {
       result.errors.push(`color ${prim.name}: ${errMsg(err)}`)
@@ -195,6 +196,7 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
       style.letterSpacing = token.letterSpacing
       if (token.textCase) style.textCase = token.textCase as TextCase
       if (token.textDecoration) style.textDecoration = token.textDecoration as TextDecoration
+      if (token.pages && token.pages.length) style.description = `Used on: ${token.pages.join(', ')}`
 
       // The primitive values mirror the literals, so these binds are safe.
       bindText(style, 'fontFamily', familyVars.get(token.familyKey), result)
@@ -211,7 +213,7 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
 
   // --- rebind existing page layers to the new tokens ---
   if (options?.rebindLayers ?? true) {
-    await rebindLayers(system, colorVars, tokenStyles, options?.mergeDeltaE ?? 2, result)
+    await rebindLayers(system, colorVars, tokenStyles, options?.mergeDeltaE ?? 2, !!options?.rebindAllPages, result)
   }
 
   return result
@@ -277,6 +279,7 @@ async function rebindLayers(
   colorVars: Map<string, Variable>,
   tokenStyles: { token: TextToken; styleId: string }[],
   mergeDeltaE: number,
+  allPages: boolean,
   result: ApplyResult,
 ): Promise<void> {
   const prims: PrimEntry[] = system.colorPrimitives
@@ -285,8 +288,23 @@ async function rebindLayers(
   const threshold = Math.max(mergeDeltaE, 1) + 0.5
   const hasText = tokenStyles.length > 0
 
+  const pages = allPages ? figma.root.children : [figma.currentPage]
+  for (const page of pages) {
+    if (allPages) await page.loadAsync()
+    await rebindPage(page, prims, tokenStyles, threshold, hasText, result)
+  }
+}
+
+async function rebindPage(
+  page: PageNode,
+  prims: PrimEntry[],
+  tokenStyles: { token: TextToken; styleId: string }[],
+  threshold: number,
+  hasText: boolean,
+  result: ApplyResult,
+): Promise<void> {
   // Single page walk handles colors (fills + strokes) and text per node.
-  for (const node of figma.currentPage.findAll(() => true)) {
+  for (const node of page.findAll(() => true)) {
     if ('fills' in node && Array.isArray(node.fills)) {
       const r = rebindPaints(node.fills, prims, threshold)
       if (r) {
