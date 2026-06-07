@@ -9,7 +9,7 @@ import {
 import { contrastRatio, deltaE2000, hexToOklch } from '../src/core/color'
 import { clusterAll } from '../src/core/cluster'
 import { estimateResult } from '../src/core/estimate'
-import { buildHeuristicSystem, colorRoleFromContext, roleFromContext } from '../src/core/heuristic'
+import { buildHeuristicSystem, colorRoleFromContext, roleFromContext, suggestKeyColors } from '../src/core/heuristic'
 import { applyMergeSuggestions } from '../src/core/merge'
 import { deriveDarkMode } from '../src/core/modes'
 import { primitiveNameCandidates, scaleLadder, scaleStep, semanticRoleCandidates, textNameCandidates } from '../src/core/naming'
@@ -453,6 +453,13 @@ const inv: Inventory = {
   // empty / neutral-only systems must not throw and stay reversible-ish
   const emptyDark = deriveDarkMode({ colorPrimitives: [], semanticColors: [], fontFamilies: [], fontWeights: [], fontSizes: [], textTokens: [] })
   check('deriveDarkMode on an empty system is safe', emptyDark.semanticColors.length === 0 && JSON.stringify(emptyDark.modes) === JSON.stringify(['Light', 'Dark']))
+
+  // --- suggested key colors (pre-filled, editable, in Review) ------------------
+  const sk = suggestKeyColors(inv)
+  check('suggestKeyColors: brand = most-used chromatic', sk.brand === 'c0')
+  check('suggestKeyColors: background = light neutral by fill', sk.background === 'c3')
+  check('suggestKeyColors: text = dark neutral by text usage', sk.text === 'c2')
+  check('suggestKeyColors: empty inventory yields no guesses', (() => { const e = suggestKeyColors({ meta: { pageName: '', nodesScanned: 0, scope: 'page' }, colors: [], type: [] }); return !e.brand && !e.background && !e.text })())
 
   // --- naming presets: scales --------------------------------------------------
   check('scaleStep tailwind: white neutral → 0', scaleStep(0.995, true, 'tailwind') === '0')

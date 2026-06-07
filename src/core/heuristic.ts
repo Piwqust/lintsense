@@ -172,6 +172,22 @@ function isItalic(style: string): boolean {
 
 // --- main -------------------------------------------------------------------
 
+/** Initial brand / background / text guesses from the palette, used to pre-fill
+ *  Review's Key Colors so they're suggested (and editable) rather than blank.
+ *  Returns RawColor ids; mirrors the heuristic's own role detection. */
+export function suggestKeyColors(inventory: Inventory): { brand?: string; background?: string; text?: string } {
+  const isNeutral = (c: RawColor) => colorFamily(c.hex) === 'neutral'
+  const lum = (c: RawColor) => hexToOklch(c.hex).l
+  const neutrals = inventory.colors.filter(isNeutral)
+  // Brand should be a VIVID color, not a faintly-tinted near-black/near-white that
+  // happens to be heavily used — require real chroma (above the neutral threshold).
+  const vivid = inventory.colors.filter((c) => hexToOklch(c.hex).c >= 0.07)
+  const brand = topBy(vivid, colorTotal)
+  const background = topBy(neutrals.filter((c) => lum(c) > 0.9), (c) => c.usage.fill)
+  const text = topBy(neutrals.filter((c) => lum(c) < 0.4), (c) => c.usage.text)
+  return { brand: brand?.id, background: background?.id, text: text?.id }
+}
+
 export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: MergeGroup[], keyColors?: KeyColors, naming: NamingPreset = DEFAULT_NAMING): DesignSystem {
   const colorById = new Map(inventory.colors.map((c) => [c.id, c]))
 

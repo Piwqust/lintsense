@@ -10,7 +10,7 @@ import { clusterAll } from './core/cluster'
 import { contrastRatio } from './core/color'
 import { estimateResult } from './core/estimate'
 import { toDTCG } from './core/export'
-import { buildHeuristicSystem } from './core/heuristic'
+import { buildHeuristicSystem, suggestKeyColors } from './core/heuristic'
 import { applyMergeSuggestions } from './core/merge'
 import { deriveDarkMode } from './core/modes'
 import { primitiveNameCandidates, semanticRoleCandidates, textNameCandidates } from './core/naming'
@@ -204,6 +204,8 @@ function App() {
         setScanProgress(null)
         setPreview(null) // a prior run's preview must not leak into the new one
         setInventory(msg.inventory)
+        // Pre-fill the Key Colors with suggestions from the palette (editable).
+        setKeyColors(suggestKeyColors(msg.inventory))
         setError(null)
         setStage('review')
         // remember last-run counts for the landing

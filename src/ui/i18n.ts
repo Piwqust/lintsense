@@ -50,7 +50,7 @@ const dict = {
   role_brand: { en: 'Brand', ru: 'Бренд' },
   role_background: { en: 'Background', ru: 'Фон' },
   role_text: { en: 'Text', ru: 'Текст' },
-  keyColorsHint: { en: 'Tap a swatch below to set {role} (optional). Tap it again to clear.', ru: 'Нажмите образец ниже, чтобы задать «{role}» (необязательно). Нажмите ещё раз, чтобы снять.' },
+  keyColorsHint: { en: 'Suggested from your palette — tap a swatch to change {role}, or tap it again to clear.', ru: 'Предложено по палитре — нажмите образец, чтобы изменить «{role}», или ещё раз, чтобы снять.' },
   typography: { en: 'Typography', ru: 'Типографика' },
   merges: { en: 'Suggested merges', ru: 'Предлагаемые слияния' },
   acceptAll: { en: 'All', ru: 'Все' },
