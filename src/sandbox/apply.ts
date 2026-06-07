@@ -65,7 +65,7 @@ function resolveFont(family: string, style: string, idx: Map<string, Map<string,
 export async function applySystem(system: DesignSystem, options?: ApplyOptions): Promise<ApplyResult> {
   const hidePrimitives = options?.hidePrimitives ?? true
   const createStyles = options?.createStyles ?? false
-  const result: ApplyResult = { collections: 0, variables: 0, paintStyles: 0, textStyles: 0, boundColors: 0, boundText: 0, boundStyles: 0, skippedRemoteStyles: 0, errors: [] }
+  const result: ApplyResult = { collections: 0, variables: 0, paintStyles: 0, textStyles: 0, modes: 1, boundColors: 0, boundText: 0, boundStyles: 0, skippedRemoteStyles: 0, errors: [] }
 
   const existingCollections = await figma.variables.getLocalVariableCollectionsAsync()
   let primitives = existingCollections.find(c => c.name === 'Primitives')
@@ -82,7 +82,31 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
   // defaultModeId is always present on a collection (modes[0] could in theory be
   // empty if the API ever changed); this is the documented, safe accessor.
   const pMode = primitives.defaultModeId
-  const sMode = semantic.defaultModeId
+
+  // Set up modes on the Semantic collection. Light = the (renamed) default mode;
+  // Dark = a second mode when the system asks for it. addMode throws "Limited to
+  // N modes only" on plans that cap modes (Starter = 1) — degrade to Light only
+  // with a clear message rather than failing the whole apply.
+  const lightModeId = semantic.defaultModeId
+  let darkModeId: string | null = null
+  if ((system.modes?.length ?? 1) > 1) {
+    const [lightName, darkName] = system.modes!
+    try {
+      semantic.renameMode(lightModeId, lightName)
+      const existingSecond = semantic.modes.find((m) => m.modeId !== lightModeId)
+      if (existingSecond) {
+        darkModeId = existingSecond.modeId
+        semantic.renameMode(darkModeId, darkName)
+      } else {
+        darkModeId = semantic.addMode(darkName)
+      }
+      result.modes = 2
+    } catch (err) {
+      result.errors.push(`Dark mode needs a paid Figma plan — applied ${lightName} only (${errMsg(err)}).`)
+      darkModeId = null
+      result.modes = 1
+    }
+  }
 
   const primVarsByName = await variablesByName(primitives.variableIds)
   const semVarsByName = await variablesByName(semantic.variableIds)
@@ -197,7 +221,12 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
         alias = figma.variables.createVariable(sem.name, semantic, 'COLOR')
         result.variables++
       }
-      alias.setValueForMode(sMode, figma.variables.createVariableAlias(target))
+      alias.setValueForMode(lightModeId, figma.variables.createVariableAlias(target))
+      if (darkModeId) {
+        // Dark value: the role's darkAlias primitive (falls back to its light one).
+        const darkTarget = colorVars.get(sem.darkAlias ?? sem.alias) ?? target
+        alias.setValueForMode(darkModeId, figma.variables.createVariableAlias(darkTarget))
+      }
       if (!semByPrimitive.has(sem.alias)) semByPrimitive.set(sem.alias, alias)
 
       // Minimize color-style creation: variables are applied directly, so a

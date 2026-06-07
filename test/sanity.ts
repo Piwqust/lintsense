@@ -11,6 +11,7 @@ import { clusterAll } from '../src/core/cluster'
 import { estimateResult } from '../src/core/estimate'
 import { buildHeuristicSystem, colorRoleFromContext, roleFromContext } from '../src/core/heuristic'
 import { applyMergeSuggestions } from '../src/core/merge'
+import { deriveDarkMode } from '../src/core/modes'
 import { annotatePages } from '../src/core/pages'
 import { parseSystem } from '../src/core/prompt'
 import { reconcileText } from '../src/core/reconcile'
@@ -404,6 +405,41 @@ const inv: Inventory = {
   // round-trip: a model reply (as the extractor would yield it) parses to a valid system
   const aiText = extractOpenAIText({ choices: [{ message: { content: '{"colorPrimitives":[{"name":"blue/500","value":"#2d6cdf","fromIds":[]}],"semanticColors":[{"name":"brand/primary","alias":"blue/500"}],"fontFamilies":[],"fontWeights":[],"fontSizes":[],"textTokens":[]}' } }] })
   check('extracted AI text round-trips through parseSystem', !!aiText && parseSystem(aiText).ok)
+
+  // --- light/dark mode derivation ---------------------------------------------
+  // inv has white (#ffffff → neutral/0), near-black text, and a blue brand.
+  const dark = deriveDarkMode(buildHeuristicSystem(inv, groups))
+  check('deriveDarkMode sets Light + Dark modes', JSON.stringify(dark.modes) === JSON.stringify(['Light', 'Dark']))
+  check('every semantic role gains a darkAlias', dark.semanticColors.length > 0 && dark.semanticColors.every((s) => !!s.darkAlias))
+  const lightnessOfRole = (system: typeof dark, name: string, useDark: boolean) => {
+    const role = system.semanticColors.find((s) => s.name === name)
+    if (!role) return null
+    const prim = system.colorPrimitives.find((p) => p.name === (useDark ? role.darkAlias : role.alias))
+    return prim ? hexToOklch(prim.value).l : null
+  }
+  const canvasLight = lightnessOfRole(dark, 'background/canvas', false)
+  const canvasDark = lightnessOfRole(dark, 'background/canvas', true)
+  check('background/canvas inverts: light canvas → darker in Dark mode', canvasLight != null && canvasDark != null && canvasDark < canvasLight, `L ${canvasLight?.toFixed(2)}→${canvasDark?.toFixed(2)}`)
+  const brand = dark.semanticColors.find((s) => s.name === 'brand/primary')
+  check('chromatic brand keeps its alias in Dark mode', !!brand && brand.darkAlias === brand.alias)
+
+  // synthesis: a single white neutral with a background role and no dark twin.
+  const minimalLight = {
+    colorPrimitives: [{ name: 'neutral/0', value: '#ffffff', fromIds: [] }],
+    semanticColors: [{ name: 'background/canvas', alias: 'neutral/0' }],
+    fontFamilies: [],
+    fontWeights: [],
+    fontSizes: [],
+    textTokens: [],
+  }
+  const synth = deriveDarkMode(minimalLight)
+  check('missing dark twin is synthesized into colorPrimitives', synth.colorPrimitives.length > minimalLight.colorPrimitives.length)
+  const synthDark = lightnessOfRole(synth, 'background/canvas', true)
+  check('synthesized dark canvas is actually dark', synthDark != null && synthDark < 0.3, `L=${synthDark?.toFixed(2)}`)
+
+  // empty / neutral-only systems must not throw and stay reversible-ish
+  const emptyDark = deriveDarkMode({ colorPrimitives: [], semanticColors: [], fontFamilies: [], fontWeights: [], fontSizes: [], textTokens: [] })
+  check('deriveDarkMode on an empty system is safe', emptyDark.semanticColors.length === 0 && JSON.stringify(emptyDark.modes) === JSON.stringify(['Light', 'Dark']))
 
   console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
   process.exit(failed === 0 ? 0 : 1)

@@ -21,6 +21,9 @@ export interface PluginSettings {
   hidePrimitives: boolean
   rebindLayers: boolean
   createStyles: boolean
+  /** Single default mode, or an auto-derived Light + Dark pair on the Semantic
+   *  collection. */
+  themeMode: 'single' | 'light-dark'
   customRules: string
   provider: 'copy-paste' | 'anthropic' | 'openai' | 'cerebras' | 'local'
   apiKey: string
@@ -120,10 +123,13 @@ export interface ColorPrimitive {
   pages?: string[] // pages this color appears on (filled by annotatePages)
 }
 
-/** Tier-2 semantic color: a role name aliased to a primitive by name. */
+/** Tier-2 semantic color: a role name aliased to a primitive by name. When the
+ *  system has multiple modes, `alias` is the default/Light value and `darkAlias`
+ *  (when set) is the primitive the role resolves to in the Dark mode. */
 export interface SemanticColor {
   name: string // 'brand/primary', 'text/default'
   alias: string // a ColorPrimitive.name, e.g. 'blue/500'
+  darkAlias?: string // a ColorPrimitive.name used in the Dark mode (defaults to alias)
 }
 
 /** Typography axis primitives (kept out of token names). */
@@ -200,6 +206,9 @@ export interface DesignSystem {
   textTokens: TextToken[]
   /** AI/heuristic same-purpose merge proposals, curated in Refine. */
   suggestedMerges?: MergeSuggestion[]
+  /** Ordered mode names for the Semantic collection, e.g. ['Light','Dark'].
+   *  Absent/length-1 ⇒ single-mode (the v1 behavior). */
+  modes?: string[]
 }
 
 // ---------------------------------------------------------------------------
@@ -231,6 +240,8 @@ export interface ApplyResult {
   variables: number
   paintStyles: number
   textStyles: number
+  /** Modes written on the Semantic collection (1 = single; 2 = Light + Dark). */
+  modes: number
   /** Layer paints (fills/strokes) rebound to color variables. */
   boundColors: number
   /** Text ranges rebound to text styles. */

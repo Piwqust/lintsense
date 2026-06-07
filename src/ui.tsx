@@ -12,6 +12,7 @@ import { estimateResult } from './core/estimate'
 import { toDTCG } from './core/export'
 import { buildHeuristicSystem } from './core/heuristic'
 import { applyMergeSuggestions } from './core/merge'
+import { deriveDarkMode } from './core/modes'
 import { annotatePages } from './core/pages'
 import { buildPrompt, parseSystem } from './core/prompt'
 import { reconcileText } from './core/reconcile'
@@ -73,6 +74,7 @@ const SAMPLE = 'The quick brown fox'
 
 type Stage = 'scan' | 'review' | 'generate' | 'refine' | 'done'
 type KeyRole = 'brand' | 'background' | 'text'
+type ModeKey = 'light' | 'dark'
 const KEY_ROLES: KeyRole[] = ['brand', 'background', 'text']
 // Four rail nodes; `done` maps past the last so every step reads complete. The
 // Generate step hosts the AI prompt; Instant draft skips it straight to Refine
@@ -86,6 +88,7 @@ const DEFAULTS: PluginSettings = {
   hidePrimitives: true,
   rebindLayers: true,
   createStyles: false,
+  themeMode: 'single',
   customRules: '',
   provider: 'copy-paste',
   apiKey: '',
@@ -109,10 +112,21 @@ function redactSettings(s: PluginSettings): Partial<PluginSettings> {
  *  item's canonical (post-merge) name so it survives merge-suggestion toggling. */
 type RenameMaps = { prim: Record<string, string>; sem: Record<string, string>; text: Record<string, string> }
 
-/** Repoint semantic roles to a chosen primitive (canonical name). Applied before
- *  renames so a later primitive rename still cascades into the new alias. */
-function applyAliases(s: DesignSystem, aliases: Record<string, string>): DesignSystem {
-  return { ...s, semanticColors: s.semanticColors.map((c) => (aliases[c.name] ? { ...c, alias: aliases[c.name] } : c)) }
+/** Per-mode role→primitive repoint overlays, keyed by canonical role name. */
+type AliasOverrides = { light: Record<string, string>; dark: Record<string, string> }
+
+/** Repoint semantic roles to a chosen primitive (canonical name), per mode.
+ *  Applied before renames so a later primitive rename still cascades into the
+ *  new alias. */
+function applyAliases(s: DesignSystem, o: AliasOverrides): DesignSystem {
+  return {
+    ...s,
+    semanticColors: s.semanticColors.map((c) => ({
+      ...c,
+      alias: o.light[c.name] ?? c.alias,
+      darkAlias: o.dark[c.name] ?? c.darkAlias,
+    })),
+  }
 }
 
 function applyRenames(s: DesignSystem, r: RenameMaps): DesignSystem {
@@ -149,9 +163,9 @@ function App() {
   // re-derives cleanly and still-valid renames survive).
   const [mergeAccepted, setMergeAccepted] = useState<Record<string, boolean>>({})
   const [renames, setRenames] = useState<RenameMaps>({ prim: {}, sem: {}, text: {} })
-  // Per-role primitive override: lets the user repoint a semantic role (e.g. fix
-  // a wrong brand/primary) or swap two roles' colors. Keyed by canonical role name.
-  const [aliasOverrides, setAliasOverrides] = useState<Record<string, string>>({})
+  // Per-role, per-mode primitive override: repoint a semantic role (e.g. fix a
+  // wrong brand/primary) or swap two roles' colors, separately for Light and Dark.
+  const [aliasOverrides, setAliasOverrides] = useState<AliasOverrides>({ light: {}, dark: {} })
   const [result, setResult] = useState<ApplyResult | null>(null)
   // Read-only dry run shown in Refine's Apply zone (null = pending/unavailable).
   const [preview, setPreview] = useState<PreviewResult | null>(null)
@@ -248,32 +262,51 @@ function App() {
     () => (system ? applyMergeSuggestions(system, new Set(Object.keys(mergeAccepted).filter((id) => mergeAccepted[id]))) : null),
     [system, mergeAccepted],
   )
-  const displaySystem = useMemo(() => (mergedSystem ? applyAliases(mergedSystem, aliasOverrides) : null), [mergedSystem, aliasOverrides])
+  // Auto-derive a Dark mode when the theme is light-dark and there are semantic
+  // roles to mode. Reactive (in the chain, not baked at finalize) so toggling the
+  // theme in Refine re-derives instantly. Adds dark-side primitives + darkAlias.
+  const themedSystem = useMemo(
+    () => (mergedSystem && settings.themeMode === 'light-dark' && mergedSystem.semanticColors.length ? deriveDarkMode(mergedSystem) : mergedSystem),
+    [mergedSystem, settings.themeMode],
+  )
+  const displaySystem = useMemo(() => (themedSystem ? applyAliases(themedSystem, aliasOverrides) : null), [themedSystem, aliasOverrides])
   const finalSystem = useMemo(() => (displaySystem ? applyRenames(displaySystem, renames) : null), [displaySystem, renames])
 
   // When a merge folds a primitive away, drop any role override that pointed at
   // it — otherwise applyAliases would repoint the role to a name that no longer
-  // exists (the role would render black and Apply would skip it).
+  // exists (the role would render black and Apply would skip it). Validates both
+  // modes against the themed primitive set (which includes any dark-side adds).
   useEffect(() => {
-    if (!mergedSystem) return
-    const names = new Set(mergedSystem.colorPrimitives.map((p) => p.name))
+    if (!themedSystem) return
+    const names = new Set(themedSystem.colorPrimitives.map((p) => p.name))
     setAliasOverrides((prev) => {
       let changed = false
-      const next: Record<string, string> = {}
-      for (const [role, prim] of Object.entries(prev)) {
-        if (names.has(prim)) next[role] = prim
-        else changed = true
+      const prune = (m: Record<string, string>) => {
+        const next: Record<string, string> = {}
+        for (const [role, prim] of Object.entries(m)) {
+          if (names.has(prim)) next[role] = prim
+          else changed = true
+        }
+        return next
       }
-      return changed ? next : prev
+      const light = prune(prev.light)
+      const dark = prune(prev.dark)
+      return changed ? { light, dark } : prev
     })
-  }, [mergedSystem])
+  }, [themedSystem])
 
-  // Repoint one role; swap two roles' colors (current alias = override or merged).
-  const onRepoint = (role: string, primitive: string) => setAliasOverrides((a) => ({ ...a, [role]: primitive }))
-  const onSwap = (roleA: string, roleB: string) =>
+  // Repoint one role; swap two roles' colors — per mode (current alias = override,
+  // else the mode's value on the themed system).
+  const onRepoint = (mode: ModeKey, role: string, primitive: string) =>
+    setAliasOverrides((a) => ({ ...a, [mode]: { ...a[mode], [role]: primitive } }))
+  const onSwap = (mode: ModeKey, roleA: string, roleB: string) =>
     setAliasOverrides((a) => {
-      const aliasOf = (r: string) => a[r] ?? mergedSystem?.semanticColors.find((s) => s.name === r)?.alias ?? ''
-      return { ...a, [roleA]: aliasOf(roleB), [roleB]: aliasOf(roleA) }
+      const baseAlias = (r: string) => {
+        const s = themedSystem?.semanticColors.find((x) => x.name === r)
+        return (mode === 'dark' ? s?.darkAlias ?? s?.alias : s?.alias) ?? ''
+      }
+      const aliasOf = (r: string) => a[mode][r] ?? baseAlias(r)
+      return { ...a, [mode]: { ...a[mode], [roleA]: aliasOf(roleB), [roleB]: aliasOf(roleA) } }
     })
 
   // Refine's Apply zone shows a read-only dry run of what Apply will rebind.
@@ -332,7 +365,7 @@ function App() {
     const sugg = annotated.suggestedMerges ?? []
     setMergeAccepted(Object.fromEntries(sugg.map((m) => [m.id, m.tier === 'recommended'])))
     setRenames({ prim: {}, sem: {}, text: {} })
-    setAliasOverrides({})
+    setAliasOverrides({ light: {}, dark: {} })
     setStage('refine')
   }
   function apply() {
@@ -359,7 +392,7 @@ function App() {
     setSystem(null)
     setMergeAccepted({})
     setRenames({ prim: {}, sem: {}, text: {} })
-    setAliasOverrides({})
+    setAliasOverrides({ light: {}, dark: {} })
     setResult(null)
     setError(null)
     setPreview(null)
@@ -1177,8 +1210,8 @@ function Refine(props: {
   set: <K extends keyof PluginSettings>(k: K, v: PluginSettings[K]) => void
   renames: RenameMaps
   onRename: (scope: keyof RenameMaps, key: string, value: string) => void
-  onRepoint: (role: string, primitive: string) => void
-  onSwap: (roleA: string, roleB: string) => void
+  onRepoint: (mode: ModeKey, role: string, primitive: string) => void
+  onSwap: (mode: ModeKey, roleA: string, roleB: string) => void
   suggestions: MergeSuggestion[]
   accepted: Record<string, boolean>
   onToggleMerge: (id: string) => void
@@ -1192,10 +1225,17 @@ function Refine(props: {
   const [tab, setTab] = useState<RefineTab>(system.semanticColors.length ? 'semantic' : 'colors')
   const [showMerges, setShowMerges] = useState(false)
   const mergesOn = suggestions.filter((s) => accepted[s.id]).length
+  // Light/Dark editing: when the system has two modes, the semantic tab edits the
+  // active mode (swatch, contrast, repoint, swap all reflect it).
+  const hasDark = (system.modes?.length ?? 1) > 1
+  const [activeMode, setActiveMode] = useState<ModeKey>('light')
+  useEffect(() => { if (!hasDark) setActiveMode('light') }, [hasDark])
+  // The primitive a role resolves to in the active mode.
+  const aliasFor = (s: DesignSystem['semanticColors'][number]) => (activeMode === 'dark' ? s.darkAlias ?? s.alias : s.alias)
   // Swap arming: first ⇄ click selects a source role, second swaps the two colors.
   const [swapArm, setSwapArm] = useState<string | null>(null)
-  // Clear an armed swap when switching tabs — the role buttons aren't shown there.
-  useEffect(() => setSwapArm(null), [tab])
+  // Clear an armed swap when switching tabs or modes — the role buttons differ.
+  useEffect(() => setSwapArm(null), [tab, activeMode])
   // Primitive options for the repoint dropdowns (canonical value, renamed label).
   const primOptions = useMemo(
     () => system.colorPrimitives.map((p) => ({ value: p.name, label: renames.prim[p.name] ?? p.name })),
@@ -1205,7 +1245,7 @@ function Refine(props: {
     if (swapArm === null) setSwapArm(role)
     else if (swapArm === role) setSwapArm(null)
     else {
-      onSwap(swapArm, role)
+      onSwap(activeMode, swapArm, role)
       setSwapArm(null)
     }
   }
@@ -1221,12 +1261,13 @@ function Refine(props: {
   const semName = (canonical: string) => renames.sem[canonical] ?? canonical
   const textName = (canonical: string) => renames.text[canonical] ?? canonical
 
-  // Background for contrast checks: prefer a canvas/background semantic, else white.
+  // Background for contrast checks: the canvas/background semantic in the ACTIVE
+  // mode (so Dark roles are checked against the dark canvas), else white/black.
   const bg = useMemo(() => {
     const canvas = system.semanticColors.find((s) => /background\/(canvas|default)/.test(s.name))
-    return canvas ? valueOf(canvas.alias) : '#ffffff'
+    return canvas ? valueOf(aliasFor(canvas)) : activeMode === 'dark' ? '#000000' : '#ffffff'
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [system])
+  }, [system, activeMode])
 
   // group semantic colors by category (text/background/border/…)
   const semByCat = useMemo(() => {
@@ -1286,42 +1327,58 @@ function Refine(props: {
           (system.semanticColors.length === 0 ? (
             <p className="hint">{t('noSemantic')}</p>
           ) : (
-            semByCat.map(([cat, items]) => (
-              <div key={cat}>
-                <div className="role-cat">{cat}</div>
-                {items.map(({ s, i }) => {
-                  // Only check roles that actually sit on the canvas background;
-                  // "on-*" / inverse roles pair with other surfaces, so a check
-                  // against the canvas would be misleading.
-                  const isText = /^(text|icon)\//.test(s.name) && !/\/on-|inverse/.test(s.name)
-                  const ratio = contrastRatio(valueOf(s.alias), bg)
-                  return (
-                    <div key={i} className="token-row">
-                      <span className="dot" style={{ background: valueOf(s.alias) }} />
-                      <input
-                        className={`name-input${issueFor('semantic', i) ? ' bad' : ''}`}
-                        value={semName(s.name)}
-                        aria-label={t('semantic')}
-                        onChange={(e) => onRename('sem', s.name, e.target.value)}
-                      />
-                      {isText && <ContrastBadge ratio={ratio} title={t('contrastTitle', { ratio: ratio.toFixed(2) })} />}
-                      <Select options={primOptions} value={s.alias} onChange={(v) => onRepoint(s.name, v)} />
-                      <button
-                        type="button"
-                        className="step-btn"
-                        aria-pressed={swapArm === s.name}
-                        aria-label={swapArm === s.name ? t('swapArmed', { name: s.name }) : t('swapRole')}
-                        title={t('swapRole')}
-                        style={swapArm === s.name ? { outline: '1px solid var(--accent)', color: 'var(--accent)' } : undefined}
-                        onClick={() => tapSwap(s.name)}
-                      >
-                        ⇄
-                      </button>
-                    </div>
-                  )
-                })}
-              </div>
-            ))
+            <>
+              {hasDark && (
+                <div style={{ marginBottom: 10 }}>
+                  <Segmented
+                    value={activeMode}
+                    onChange={setActiveMode}
+                    options={[
+                      { label: t('modeLight'), value: 'light' },
+                      { label: t('modeDark'), value: 'dark' },
+                    ]}
+                  />
+                  <p className="hint" style={{ marginTop: 6 }}>{t('modeEditHint')}</p>
+                </div>
+              )}
+              {semByCat.map(([cat, items]) => (
+                <div key={cat}>
+                  <div className="role-cat">{cat}</div>
+                  {items.map(({ s, i }) => {
+                    // Only check roles that actually sit on the canvas background;
+                    // "on-*" / inverse roles pair with other surfaces, so a check
+                    // against the canvas would be misleading.
+                    const isText = /^(text|icon)\//.test(s.name) && !/\/on-|inverse/.test(s.name)
+                    const alias = aliasFor(s)
+                    const ratio = contrastRatio(valueOf(alias), bg)
+                    return (
+                      <div key={i} className="token-row">
+                        <span className="dot" style={{ background: valueOf(alias) }} />
+                        <input
+                          className={`name-input${issueFor('semantic', i) ? ' bad' : ''}`}
+                          value={semName(s.name)}
+                          aria-label={t('semantic')}
+                          onChange={(e) => onRename('sem', s.name, e.target.value)}
+                        />
+                        {isText && <ContrastBadge ratio={ratio} title={t('contrastTitle', { ratio: ratio.toFixed(2) })} />}
+                        <Select options={primOptions} value={alias} onChange={(v) => onRepoint(activeMode, s.name, v)} />
+                        <button
+                          type="button"
+                          className="step-btn"
+                          aria-pressed={swapArm === s.name}
+                          aria-label={swapArm === s.name ? t('swapArmed', { name: s.name }) : t('swapRole')}
+                          title={t('swapRole')}
+                          style={swapArm === s.name ? { outline: '1px solid var(--accent)', color: 'var(--accent)' } : undefined}
+                          onClick={() => tapSwap(s.name)}
+                        >
+                          ⇄
+                        </button>
+                      </div>
+                    )
+                  })}
+                </div>
+              ))}
+            </>
           ))}
 
         {tab === 'colors' && (
@@ -1388,6 +1445,19 @@ function Refine(props: {
 
         <div className="apply-zone">
           <Section>{t('applyTitle')}</Section>
+          {system.semanticColors.length > 0 && (
+            <div className="row" style={{ marginBottom: 8 }}>
+              <span className="row-label">{t('themeLabel')}</span>
+              <Segmented
+                value={settings.themeMode}
+                onChange={(v) => set('themeMode', v)}
+                options={[
+                  { label: t('themeSingle'), value: 'single' },
+                  { label: t('themeLightDark'), value: 'light-dark' },
+                ]}
+              />
+            </div>
+          )}
           <div className="row" style={{ marginBottom: 2 }}>
             <span className="row-label">{t('hidePrimitivesLabel')}</span>
             <Toggle checked={settings.hidePrimitives} onChange={(v) => set('hidePrimitives', v)} label={t('hidePrimitivesLabel')} />
@@ -1400,6 +1470,12 @@ function Refine(props: {
             <span className="k">{t('willCreate')}</span>
             <span className="v">{t('createCounts', { v: finalSystem.colorPrimitives.length, s: finalSystem.semanticColors.length, x: finalSystem.textTokens.length })}</span>
           </div>
+          {hasDark && (
+            <div className="stat" style={{ borderBottom: 'none', padding: '2px 0' }}>
+              <span className="k">{t('themeLabel')}</span>
+              <span className="v">{t('modesTwo')}</span>
+            </div>
+          )}
           {settings.rebindLayers && (
             <div className="stat" style={{ borderBottom: 'none', padding: '2px 0' }}>
               <span className="k">{t('willRebind')}</span>
@@ -1471,6 +1547,12 @@ function Done(props: {
             <span className="k">{t('statTextStyles')}</span>
             <span className="v">{result.textStyles}</span>
           </div>
+          {result.modes > 1 && (
+            <div className="stat">
+              <span className="k">{t('statModes')}</span>
+              <span className="v">{t('modesTwo')}</span>
+            </div>
+          )}
           {result.boundStyles > 0 && (
             <div className="stat">
               <span className="k">{t('statStylesLinked')}</span>
