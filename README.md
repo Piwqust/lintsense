@@ -23,9 +23,11 @@ with optional AI assistance. It clusters near-duplicates, names tokens by *purpo
    - **Copy-paste AI** — copy a compact prompt into any AI chat, paste the JSON back.
      No API key, no network access — always works.
    - **Instant draft** — a deterministic, no-AI generator.
-4. **Refine** — rename tokens, **repoint or swap** which color each semantic role uses,
-   curate **merge suggestions** (recommended vs optional, fully reversible), and pick a
-   **theme**: a single mode, or an auto-derived **Light + Dark** pair you can edit per mode.
+4. **Refine** — rename tokens (or pick from **context-aware name ideas** per token),
+   **repoint or swap** which color each semantic role uses, curate **merge suggestions**
+   (recommended vs optional, fully reversible), and pick a **theme**: a single mode, or an
+   auto-derived **Light + Dark** pair you can edit per mode. The global **naming scale +
+   neutral family** live in Settings.
 5. **Apply** — creates a two-collection system and (optionally) rebinds page layers:
    - **Primitives** (hidden) — raw colors on a Tailwind 50–950 scale + typography axes.
    - **Semantic** (published) — role-named aliases (`brand/primary`, `text/default`, …)
@@ -43,8 +45,13 @@ with optional AI assistance. It clusters near-duplicates, names tokens by *purpo
   (browser-direct, no proxy) or a **local / OpenAI-compatible** server. Keys are
   stored on your device and sent only to the provider you choose.
 - **Brand color is yours to choose** — pick it in Review; both generators honor it.
-- **Purpose-based naming** — uses the component/frame a token lives in, so an input's
-  text becomes `body/*`, not `heading/*`.
+- **Purpose-based naming** — reads the component, the layer's own name, and the frame a
+  token lives in, so an input's text becomes `body/*` not `heading/*`, an "Error" layer's
+  color becomes `feedback/danger`, a CTA becomes `brand/*`.
+- **Names your way** — a global naming preset (color scale **Tailwind 50–950 / numeric
+  100–900 / radix 1–12** and a neutral family **neutral·gray·slate·zinc·stone**), plus a
+  per-token **name picker** in Refine that offers context-aware alternatives (e.g.
+  `brand/primary · action/primary · accent/primary`, or `blue/500 · indigo/500`).
 - **Opacity-aware** — the same hue at different opacities becomes distinct tokens
   (`neutral/1000` + `neutral/1000-a60`).
 - **Style-safe rebinding** — layers using a paint *style* keep it; the style is bound
@@ -125,6 +132,7 @@ clustering, the heuristic generator, prompt build/parse, merge application, DTCG
 | `src/core/heuristic.ts` | no-AI design-system generator |
 | `src/core/prompt.ts` | AI prompt builder + response parser/validator |
 | `src/core/ai.ts` | live-AI request builders + response extractors (pure) |
+| `src/core/naming.ts` | naming presets (scales + neutral family) + per-token name candidates (pure) |
 | `src/core/modes.ts` | auto-derive a Dark mode from a single-mode system (pure) |
 | `src/core/merge.ts` | deterministic, reversible merge-suggestion application |
 | `src/core/export.ts` | DTCG token export |
