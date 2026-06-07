@@ -5,33 +5,25 @@
 // Model: modes live on the SEMANTIC collection only (primitives are mode-agnostic
 // raw values — Tailwind/Radix/Figma best practice). Each role keeps its Light
 // alias and gains a `darkAlias`:
-//   - Neutral roles (surfaces, text, borders) MIRROR their lightness step
-//     (0↔1000, 50↔950, …) so a light canvas becomes a dark canvas, dark text
-//     becomes light text, etc. The mirrored primitive is reused if it already
-//     exists in the palette, otherwise synthesized (a gray at the target
-//     lightness) and added to colorPrimitives.
+//   - Neutral roles (surfaces, text, borders) INVERT their lightness (a light
+//     canvas becomes a dark canvas, dark text becomes light text). The inverted
+//     primitive is reused if a near-match already exists, otherwise synthesized
+//     (a gray at the target lightness) and added to colorPrimitives — named on the
+//     active scale + neutral family, so it works for Tailwind/numeric/radix alike.
 //   - Chromatic roles (brand, feedback, accent) keep their alias — the brand hue
 //     should stay constant across themes. Everything stays editable in Refine.
 
 import type { ColorPrimitive, DesignSystem } from '../shared/types'
 import { hexToOklch } from './color'
-import { colorFamily, lightnessStep } from './heuristic'
+import { colorFamily } from './heuristic'
+import { DEFAULT_NAMING, scaleStep, type NamingPreset } from './naming'
 
 export const LIGHT = 'Light'
 export const DARK = 'Dark'
 
-// Tailwind step ↔ its mirror across the lightness axis.
-const MIRROR: Record<number, number> = {
-  0: 1000, 50: 950, 100: 900, 200: 800, 300: 700, 400: 600, 500: 500,
-  600: 400, 700: 300, 800: 200, 900: 100, 950: 50, 1000: 0,
-}
-
-// Representative OKLCH lightness per neutral step (upper edge of each band in
-// lightnessStep), used when synthesizing a gray that doesn't exist yet.
-const STEP_L: Record<number, number> = {
-  0: 0.995, 50: 0.95, 100: 0.9, 200: 0.82, 300: 0.74, 400: 0.66, 500: 0.58,
-  600: 0.5, 700: 0.42, 800: 0.33, 900: 0.22, 950: 0.13, 1000: 0.02,
-}
+// Reuse an existing neutral primitive as the dark twin when its lightness is
+// within this of the inverted target — otherwise synthesize a fresh gray.
+const REUSE_TOLERANCE = 0.06
 
 function isOpaque(value: string): boolean {
   return value.length < 8 // '#rrggbb' (7) is opaque; '#rrggbbaa' (9) carries alpha
@@ -40,6 +32,8 @@ function isOpaque(value: string): boolean {
 function isNeutral(hex: string): boolean {
   return colorFamily(hex) === 'neutral'
 }
+
+const clamp01 = (x: number) => Math.max(0, Math.min(1, x))
 
 /** A gray '#gggggg' whose OKLCH lightness is closest to targetL (binary search —
  *  L increases monotonically with the channel value). */
@@ -59,52 +53,55 @@ function grayForLightness(targetL: number): string {
 /**
  * Returns a copy of `system` with a Dark mode derived onto every SemanticColor
  * (`modes = ['Light','Dark']`). New dark-side primitives may be appended to
- * `colorPrimitives`. Idempotent-ish: safe to call on a single-mode system.
+ * `colorPrimitives`. Scale/neutral-family aware; safe on a single-mode system.
  */
-export function deriveDarkMode(system: DesignSystem): DesignSystem {
+export function deriveDarkMode(system: DesignSystem, naming: NamingPreset = DEFAULT_NAMING): DesignSystem {
   const primitives: ColorPrimitive[] = system.colorPrimitives.map((p) => ({ ...p, fromIds: [...p.fromIds] }))
   const byName = new Map(primitives.map((p) => [p.name, p]))
   const usedNames = new Set(primitives.map((p) => p.name))
 
-  // Index opaque neutral primitives by their lightness step so we can reuse an
-  // existing mirror (e.g. the palette's dark text color becomes the dark canvas).
-  const neutralByStep = new Map<number, string>()
-  for (const p of primitives) {
-    if (isOpaque(p.value) && isNeutral(p.value)) {
-      const step = lightnessStep(p.value, true)
-      if (!neutralByStep.has(step)) neutralByStep.set(step, p.name)
-    }
-  }
+  // Opaque neutral primitives with their lightness, so we can reuse the palette's
+  // own dark/light grays as the inverted twins (e.g. the dark text color becomes
+  // the dark canvas) before synthesizing anything.
+  const neutrals = primitives
+    .filter((p) => isOpaque(p.value) && isNeutral(p.value))
+    .map((p) => ({ name: p.name, l: hexToOklch(p.value).l }))
 
-  function darkNeutralName(step: number): string {
-    const existing = neutralByStep.get(step)
-    if (existing) return existing
-    const name = uniqueNeutralName(step, usedNames)
-    const value = grayForLightness(STEP_L[step] ?? 0.5)
-    const prim: ColorPrimitive = { name, value, fromIds: [] }
+  function darkNeutralName(targetL: number): string {
+    let best: { name: string; l: number } | null = null
+    let bestD = Infinity
+    for (const n of neutrals) {
+      const d = Math.abs(n.l - targetL)
+      if (d < bestD) {
+        bestD = d
+        best = n
+      }
+    }
+    if (best && bestD <= REUSE_TOLERANCE) return best.name
+    const name = uniqueNeutralName(scaleStep(targetL, true, naming.scale), naming.neutralFamily, usedNames)
+    const prim: ColorPrimitive = { name, value: grayForLightness(targetL), fromIds: [] }
     primitives.push(prim)
     byName.set(name, prim)
     usedNames.add(name)
-    neutralByStep.set(step, name)
+    neutrals.push({ name, l: targetL })
     return name
   }
 
   const semanticColors = system.semanticColors.map((sem) => {
     const prim = byName.get(sem.alias)
-    // Unknown alias or an alpha primitive → keep the Light alias in Dark too.
+    // Unknown alias or a chromatic/alpha primitive → keep the Light alias in Dark.
     if (!prim || !isOpaque(prim.value) || !isNeutral(prim.value)) {
       return { ...sem, darkAlias: sem.alias }
     }
-    const srcStep = lightnessStep(prim.value, true)
-    const darkStep = MIRROR[srcStep] ?? srcStep
-    return { ...sem, darkAlias: darkNeutralName(darkStep) }
+    const targetL = clamp01(1 - hexToOklch(prim.value).l)
+    return { ...sem, darkAlias: darkNeutralName(targetL) }
   })
 
   return { ...system, colorPrimitives: primitives, semanticColors, modes: [LIGHT, DARK] }
 }
 
-function uniqueNeutralName(step: number, used: Set<string>): string {
-  const base = `neutral/${step}`
+function uniqueNeutralName(step: string, family: string, used: Set<string>): string {
+  const base = `${family}/${step}`
   if (!used.has(base)) return base
   let n = 2
   while (used.has(`${base}-${n}`)) n++

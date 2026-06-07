@@ -2,13 +2,14 @@
 // + validate the JSON the user pastes back into a two-collection DesignSystem.
 
 import type { DesignSystem, Inventory, KeyColors, MergeGroup, MergeSuggestion, TextToken } from '../shared/types'
+import { DEFAULT_NAMING, type NamingPreset } from './naming'
 import { validateTokenName } from './validate'
 
 // Axis keys become DTCG path segments ({primitive.font.family.<key>}) and Figma
 // variable names, so they must be lowercase-alphanumeric with hyphens only.
 const KEY_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
-export function buildPrompt(inventory: Inventory, groups: MergeGroup[], keyColors?: KeyColors, customRules?: string): string {
+export function buildPrompt(inventory: Inventory, groups: MergeGroup[], keyColors?: KeyColors, customRules?: string, naming: NamingPreset = DEFAULT_NAMING): string {
   // Compact, columnar inventory: declaring columns once and using one row per
   // item (instead of repeating JSON keys per object) cuts input tokens ~30-60%
   // on these uniform arrays. We also drop fields the model doesn't need:
@@ -36,11 +37,19 @@ export function buildPrompt(inventory: Inventory, groups: MergeGroup[], keyColor
   // pathological paste can't dominate the prompt).
   const trimmedRules = (customRules ?? '').trim().replace(/\s+/g, ' ').slice(0, 500)
   const rulesLine = trimmedRules ? `\n- ADDITIONAL USER RULES (follow when they don't conflict with the above): ${trimmedRules}` : ''
+  // The chosen naming preset: which step scale to use and what to call the neutral
+  // family. The heuristic obeys this directly; the AI is instructed to match it.
+  const scaleDesc =
+    naming.scale === 'numeric'
+      ? 'numeric steps {100,200,300,400,500,600,700,800,900}'
+      : naming.scale === 'radix'
+        ? 'steps {1,2,3,4,5,6,7,8,9,10,11,12} where 1 is lightest and 12 darkest'
+        : 'Tailwind steps {50,100,200,300,400,500,600,700,800,900,950} (the neutral family may also use 0=white and 1000=black)'
 
   return `You are a design-systems expert. Turn this page inventory into a clean two-tier design system. Output ONLY minified JSON — no markdown fences, no comments, no trailing commas.
 
 STRUCTURE (two collections)
-- colorPrimitives: tier-1 raw colors. Name = family + Tailwind step: family in {neutral,red,orange,amber,yellow,green,teal,blue,indigo,violet,pink}; step in {50,100,200,300,400,500,600,700,800,900,950} (neutral may also use 0=white, 1000=black). Consolidate near-duplicates; list every source id in fromIds. For a color used at less than 100% opacity, give it an 8-digit #rrggbbaa value and a "-a{pct}" suffix on the step (e.g. neutral/1000-a60, a sibling of neutral/1000 — never nested under it) — keep opacity variants as SEPARATE primitives.
+- colorPrimitives: tier-1 raw colors. Name = family + step. Chromatic family in {red,orange,amber,yellow,green,teal,blue,indigo,violet,pink}; name the neutral/gray ramp "${naming.neutralFamily}". Use ${scaleDesc}. Consolidate near-duplicates; list every source id in fromIds. For a color used at less than 100% opacity, give it an 8-digit #rrggbbaa value and a "-a{pct}" suffix on the step (e.g. neutral/1000-a60, a sibling of neutral/1000 — never nested under it) — keep opacity variants as SEPARATE primitives.
 - semanticColors: tier-2 aliases pointing at a primitive by name. Name by ROLE: background/{canvas,subtle,inverse}, surface/{default,raised}, text/{default,muted,on-brand,on-inverse}, border/{default,subtle}, brand/{primary,...}, feedback/{success,warning,danger,info}, icon/{default,muted}. Give EVERY colorPrimitive at least one semantic alias so the published layer is complete — when a color has no standard role, use a descriptive group (accent/*, decorative/*, palette/*).
 
 TYPOGRAPHY (axes are primitives, never baked into names)

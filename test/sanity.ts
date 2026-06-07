@@ -12,6 +12,7 @@ import { estimateResult } from '../src/core/estimate'
 import { buildHeuristicSystem, colorRoleFromContext, roleFromContext } from '../src/core/heuristic'
 import { applyMergeSuggestions } from '../src/core/merge'
 import { deriveDarkMode } from '../src/core/modes'
+import { primitiveNameCandidates, scaleLadder, scaleStep, semanticRoleCandidates, textNameCandidates } from '../src/core/naming'
 import { annotatePages } from '../src/core/pages'
 import { parseSystem } from '../src/core/prompt'
 import { reconcileText } from '../src/core/reconcile'
@@ -452,6 +453,39 @@ const inv: Inventory = {
   // empty / neutral-only systems must not throw and stay reversible-ish
   const emptyDark = deriveDarkMode({ colorPrimitives: [], semanticColors: [], fontFamilies: [], fontWeights: [], fontSizes: [], textTokens: [] })
   check('deriveDarkMode on an empty system is safe', emptyDark.semanticColors.length === 0 && JSON.stringify(emptyDark.modes) === JSON.stringify(['Light', 'Dark']))
+
+  // --- naming presets: scales --------------------------------------------------
+  check('scaleStep tailwind: white neutral → 0', scaleStep(0.995, true, 'tailwind') === '0')
+  check('scaleStep tailwind: black neutral → 1000', scaleStep(0.02, true, 'tailwind') === '1000')
+  check('scaleStep tailwind: mid → 600', scaleStep(0.5, false, 'tailwind') === '600')
+  check('scaleStep numeric: light → 100, dark → 900', scaleStep(0.95, false, 'numeric') === '100' && scaleStep(0.05, false, 'numeric') === '900')
+  check('scaleStep radix: light → 1, dark → 12', scaleStep(0.98, false, 'radix') === '1' && scaleStep(0.05, false, 'radix') === '12')
+  check('scaleLadder tailwind neutral has 0..1000 ends', (() => { const l = scaleLadder('tailwind', true); return l[0] === '0' && l[l.length - 1] === '1000' })())
+  check('scaleLadder numeric is 100..900', JSON.stringify(scaleLadder('numeric', false)) === JSON.stringify(['100', '200', '300', '400', '500', '600', '700', '800', '900']))
+
+  // heuristic honors a non-default preset (numeric scale + slate neutral family)
+  const sysNum = buildHeuristicSystem(inv, groups, undefined, { scale: 'numeric', neutralFamily: 'slate' })
+  check('preset: neutrals named with the chosen family word', sysNum.colorPrimitives.some((p) => p.name.startsWith('slate/')))
+  check('preset: numeric scale drops tailwind-only 0/1000', sysNum.colorPrimitives.every((p) => !/\/(0|1000)\b/.test(p.name)))
+
+  // --- per-token name candidates -----------------------------------------------
+  const neutralCands = primitiveNameCandidates('neutral/600', '#6b7280')
+  check('primitive candidates: current first', neutralCands[0] === 'neutral/600')
+  check('primitive candidates: neutral synonyms offered', neutralCands.includes('slate/600') && neutralCands.includes('gray/600'))
+  const blueCands = primitiveNameCandidates('blue/500', '#2563eb')
+  check('primitive candidates: keep the step, offer ≥1 alt family', blueCands[0] === 'blue/500' && blueCands.length >= 2 && blueCands.every((n) => /\/500$/.test(n)))
+  const roleCands = semanticRoleCandidates('brand/primary', ['CTA Button'])
+  check('semantic candidates: current first + synonyms', roleCands[0] === 'brand/primary' && roleCands.includes('action/primary'))
+  check('semantic candidates: context error → feedback/danger', semanticRoleCandidates('palette/red-600', ['Error Toast']).includes('feedback/danger'))
+  const textCands = textNameCandidates('body/md', [])
+  check('text candidates: current first + synonyms', textCands[0] === 'body/md' && textCands.includes('text/md') && textCands.includes('paragraph/md'))
+
+  // dark-mode derivation under a non-tailwind preset stays correct + scale-named
+  const synthNum = deriveDarkMode(
+    { colorPrimitives: [{ name: 'gray/100', value: '#ffffff', fromIds: [] }], semanticColors: [{ name: 'background/canvas', alias: 'gray/100' }], fontFamilies: [], fontWeights: [], fontSizes: [], textTokens: [] },
+    { scale: 'numeric', neutralFamily: 'gray' },
+  )
+  check('dark-mode synthesizes a gray/* dark primitive under numeric', synthNum.colorPrimitives.some((p) => /^gray\//.test(p.name) && hexToOklch(p.value).l < 0.3))
 
   console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
   process.exit(failed === 0 ? 0 : 1)

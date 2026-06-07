@@ -15,7 +15,10 @@ export interface KeyColors {
 
 /** Persisted plugin settings (stored via figma.clientStorage). */
 export interface PluginSettings {
-  scale: 'tailwind' | 'radix'
+  /** Color-step naming scale: Tailwind 50–950, numeric 100–900, or radix-like 1–12. */
+  scale: 'tailwind' | 'numeric' | 'radix'
+  /** Family word used for the neutral/gray ramp. */
+  neutralFamily: 'neutral' | 'gray' | 'slate' | 'zinc' | 'stone'
   mergeDeltaE: number
   semantic: boolean
   hidePrimitives: boolean

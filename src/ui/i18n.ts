@@ -150,6 +150,10 @@ const dict = {
 
   // settings sheet
   secGeneration: { en: 'Generation', ru: 'Генерация' },
+  secNaming: { en: 'Naming scale', ru: 'Шкала имён' },
+  scaleLabel: { en: 'Color scale', ru: 'Шкала цветов' },
+  neutralFamilyLabel: { en: 'Neutral family', ru: 'Семейство нейтральных' },
+  scaleHint: { en: 'How color steps are named everywhere. Pick alternatives per token in Refine.', ru: 'Как именуются шаги цветов везде. Альтернативы для каждого токена — на шаге «Правка».' },
   secNamingRules: { en: 'Naming rules', ru: 'Правила именования' },
   secPreferences: { en: 'Preferences', ru: 'Предпочтения' },
   advanced: { en: 'Advanced', ru: 'Дополнительно' },

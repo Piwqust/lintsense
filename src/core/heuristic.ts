@@ -20,6 +20,7 @@ import type {
   TextToken,
 } from '../shared/types'
 import { deltaE2000, hexToOklch } from './color'
+import { DEFAULT_NAMING, scaleLadder, scaleStep, type NamingPreset } from './naming'
 
 // --- color naming -----------------------------------------------------------
 
@@ -38,45 +39,19 @@ export function colorFamily(hex: string): string {
   return 'violet'
 }
 
-export function lightnessStep(hex: string, neutral: boolean): number {
-  const { l } = hexToOklch(hex)
-  if (neutral) {
-    if (l >= 0.99) return 0
-    if (l <= 0.05) return 1000
-  }
-  const stops: [number, number][] = [
-    [0.95, 50],
-    [0.9, 100],
-    [0.82, 200],
-    [0.74, 300],
-    [0.66, 400],
-    [0.58, 500],
-    [0.5, 600],
-    [0.42, 700],
-    [0.33, 800],
-    [0.22, 900],
-  ]
-  for (const [min, step] of stops) if (l >= min) return step
-  return 950
-}
-
-const NEUTRAL_LADDER = [0, 50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950, 1000]
-const COLOR_LADDER = [50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950]
-
-/** Name a color primitive, keeping the Tailwind scale intact: on collision pick
- *  the nearest unused step rather than appending a `-2` suffix. */
-function colorName(family: string, step: number, used: Set<string>): string {
+/** Name a color primitive, keeping the chosen scale intact: on collision pick the
+ *  nearest unused step on the scale's ladder rather than appending a `-2` suffix. */
+function colorName(family: string, step: string, used: Set<string>, ladder: string[]): string {
   const direct = `${family}/${step}`
   if (!used.has(direct)) {
     used.add(direct)
     return direct
   }
-  const ladder = family === 'neutral' ? NEUTRAL_LADDER : COLOR_LADDER
-  let best: number | null = null
+  let best: string | null = null
   let bestD = Infinity
   for (const s of ladder) {
     if (used.has(`${family}/${s}`)) continue
-    const d = Math.abs(s - step)
+    const d = Math.abs(Number(s) - Number(step))
     if (d < bestD) {
       bestD = d
       best = s
@@ -197,7 +172,7 @@ function isItalic(style: string): boolean {
 
 // --- main -------------------------------------------------------------------
 
-export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: MergeGroup[], keyColors?: KeyColors): DesignSystem {
+export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: MergeGroup[], keyColors?: KeyColors, naming: NamingPreset = DEFAULT_NAMING): DesignSystem {
   const colorById = new Map(inventory.colors.map((c) => [c.id, c]))
 
   // 1. fold accepted color merges into representatives
@@ -223,12 +198,16 @@ export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: Merge
   for (const [repId, members] of repToMembers) {
     const rep = colorById.get(repId)!
     const family = colorFamily(rep.hex)
-    const step = lightnessStep(rep.hex, family === 'neutral')
+    const isNeutral = family === 'neutral'
+    // The neutral/gray family word follows the preset (neutral|gray|slate|…); the
+    // step label follows the chosen scale (Tailwind 50–950 | numeric | radix).
+    const fam = isNeutral ? naming.neutralFamily : family
+    const step = scaleStep(hexToOklch(rep.hex).l, isNeutral, naming.scale)
     const pct = Math.round(rep.opacity * 100)
     // A non-opaque color keeps its hue/step and gains a "-a{pct}" suffix + an
     // 8-digit value, so opacity variants are distinct tokens that sit as SIBLINGS
     // of the opaque step (not nested under it, which would break DTCG export).
-    const name = pct < 100 ? uniqueName(`${family}/${step}-a${pct}`, usedColorNames) : colorName(family, step, usedColorNames)
+    const name = pct < 100 ? uniqueName(`${fam}/${step}-a${pct}`, usedColorNames) : colorName(fam, step, usedColorNames, scaleLadder(naming.scale, isNeutral))
     const value = pct < 100 ? rep.hex + Math.round(rep.opacity * 255).toString(16).padStart(2, '0') : rep.hex
     colorPrimitives.push({ name, value, fromIds: members })
     primitiveOfRep.set(repId, name)

@@ -4,7 +4,8 @@
 
 import type { ColorPrimitive } from '../shared/types'
 import { hexToOklch } from './color'
-import { colorFamily, lightnessStep } from './heuristic'
+import { colorFamily } from './heuristic'
+import { NEUTRAL_FAMILIES, scaleStep, type Scale } from './naming'
 
 /** Canonical family order (matches the heuristic vocabulary, neutral first). */
 export const FAMILY_ORDER = [
@@ -32,17 +33,20 @@ export interface HueGroup {
 }
 
 function familyRank(family: string): number {
+  // Neutral synonyms (gray/slate/zinc/…) sort with neutral, at the front.
+  if ((NEUTRAL_FAMILIES as readonly string[]).includes(family)) return -1
   const i = FAMILY_ORDER.indexOf(family)
   return i === -1 ? FAMILY_ORDER.length : i
 }
 
 /** Group raw colors by hue family and sort each family light→dark, for the
- *  Review preview ("here's what your palette looks like organised"). */
-export function groupByHue(colors: { id: string; hex: string }[]): HueGroup[] {
+ *  Review preview ("here's what your palette looks like organised"). Steps follow
+ *  the active scale so the preview matches the generated names. */
+export function groupByHue(colors: { id: string; hex: string }[], scale: Scale = 'tailwind'): HueGroup[] {
   const map = new Map<string, RampSwatch[]>()
   for (const c of colors) {
     const family = colorFamily(c.hex)
-    const step = lightnessStep(c.hex, family === 'neutral')
+    const step = Number(scaleStep(hexToOklch(c.hex).l, family === 'neutral', scale))
     const arr = map.get(family) ?? map.set(family, []).get(family)!
     arr.push({ id: c.id, hex: c.hex, step })
   }

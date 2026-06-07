@@ -83,6 +83,7 @@ const STAGE_INDEX: Record<Stage, number> = { scan: 0, review: 1, generate: 2, re
 
 const DEFAULTS: PluginSettings = {
   scale: 'tailwind',
+  neutralFamily: 'neutral',
   mergeDeltaE: 2,
   semantic: true,
   hidePrimitives: true,
@@ -253,6 +254,9 @@ function App() {
   }, [inventory, settings.mergeDeltaE])
 
   const acceptedGroups = useMemo(() => groups.filter((g) => accepted[g.id]), [groups, accepted])
+  // The active naming preset (color scale + neutral family) — threaded into the
+  // heuristic generator, the AI prompt, the dark-mode derivation, and the ramps.
+  const naming = useMemo(() => ({ scale: settings.scale, neutralFamily: settings.neutralFamily }), [settings.scale, settings.neutralFamily])
 
   // The system the user curates in Refine: base → apply accepted merge
   // suggestions → repoint/swap role aliases → apply the rename overlay.
@@ -266,8 +270,8 @@ function App() {
   // roles to mode. Reactive (in the chain, not baked at finalize) so toggling the
   // theme in Refine re-derives instantly. Adds dark-side primitives + darkAlias.
   const themedSystem = useMemo(
-    () => (mergedSystem && settings.themeMode === 'light-dark' && mergedSystem.semanticColors.length ? deriveDarkMode(mergedSystem) : mergedSystem),
-    [mergedSystem, settings.themeMode],
+    () => (mergedSystem && settings.themeMode === 'light-dark' && mergedSystem.semanticColors.length ? deriveDarkMode(mergedSystem, naming) : mergedSystem),
+    [mergedSystem, settings.themeMode, naming],
   )
   const displaySystem = useMemo(() => (themedSystem ? applyAliases(themedSystem, aliasOverrides) : null), [themedSystem, aliasOverrides])
   const finalSystem = useMemo(() => (displaySystem ? applyRenames(displaySystem, renames) : null), [displaySystem, renames])
@@ -349,7 +353,7 @@ function App() {
   }
   function instantDraft() {
     if (!inventory) return
-    finalize(buildHeuristicSystem(inventory, acceptedGroups, keyHexes))
+    finalize(buildHeuristicSystem(inventory, acceptedGroups, keyHexes, naming))
   }
   function finalize(s: DesignSystem) {
     // The AI prompt omits line-height/letter-spacing/case/decoration to save
@@ -457,6 +461,7 @@ function App() {
                 groups={groups}
                 accepted={accepted}
                 semantic={semanticAtScan}
+                scale={settings.scale}
                 onToggle={(id) => setAccepted((a) => ({ ...a, [id]: !a[id] }))}
                 onAcceptAll={(v) => setAccepted(Object.fromEntries(groups.map((g) => [g.id, v])))}
                 acceptedGroups={acceptedGroups}
@@ -576,6 +581,35 @@ function SettingsSheet(props: {
               <Toggle checked={settings.hidePrimitives} onChange={(v) => set('hidePrimitives', v)} label={t('hidePrimitivesLabel')} />
             </Row>
           </div>
+          <Section>{t('secNaming')}</Section>
+          <div className="card">
+            <Row label={t('scaleLabel')}>
+              <Segmented
+                value={settings.scale}
+                onChange={(v) => set('scale', v)}
+                options={[
+                  { label: 'Tailwind', value: 'tailwind' },
+                  { label: '100–900', value: 'numeric' },
+                  { label: 'Radix', value: 'radix' },
+                ]}
+              />
+            </Row>
+            <Row label={t('neutralFamilyLabel')}>
+              <Select
+                value={settings.neutralFamily}
+                onChange={(v) => set('neutralFamily', v)}
+                options={[
+                  { label: 'Neutral', value: 'neutral' },
+                  { label: 'Gray', value: 'gray' },
+                  { label: 'Slate', value: 'slate' },
+                  { label: 'Zinc', value: 'zinc' },
+                  { label: 'Stone', value: 'stone' },
+                ]}
+              />
+            </Row>
+          </div>
+          <p className="hint">{t('scaleHint')}</p>
+
           <Section>{t('secNamingRules')}</Section>
           <Field rows={3} value={settings.customRules} onChange={(v) => set('customRules', v)} placeholder={t('namingRulesPlaceholder')} ariaLabel={t('secNamingRules')} />
           <p className="hint">{t('namingRulesHint')}</p>
@@ -690,6 +724,7 @@ function Review(props: {
   groups: MergeGroup[]
   accepted: Record<string, boolean>
   semantic: boolean
+  scale: PluginSettings['scale']
   acceptedGroups: MergeGroup[]
   keyColors: Partial<Record<KeyRole, string>>
   activeRole: KeyRole
@@ -700,11 +735,11 @@ function Review(props: {
   onInstant: () => void
   onGenerateAI: () => void
 }) {
-  const { t, inventory, groups, accepted, semantic, acceptedGroups, keyColors, activeRole, setActiveRole, onAssignColor, onToggle, onAcceptAll, onInstant, onGenerateAI } = props
+  const { t, inventory, groups, accepted, semantic, scale, acceptedGroups, keyColors, activeRole, setActiveRole, onAssignColor, onToggle, onAcceptAll, onInstant, onGenerateAI } = props
   const hexOf = (id?: string) => (id ? inventory.colors.find((c) => c.id === id)?.hex : undefined)
   const colorById = useMemo(() => new Map(inventory.colors.map((c) => [c.id, c])), [inventory])
   const typeById = useMemo(() => new Map(inventory.type.map((tk) => [tk.id, tk])), [inventory])
-  const hueGroups = useMemo(() => groupByHue(inventory.colors), [inventory])
+  const hueGroups = useMemo(() => groupByHue(inventory.colors, scale), [inventory, scale])
   const est = useMemo(() => estimateResult(inventory, acceptedGroups, semantic), [inventory, acceptedGroups, semantic])
   const pageStats = useMemo(() => {
     const pages = inventory.meta.pages ?? []
@@ -945,7 +980,10 @@ function Generate(props: {
   const { t, inventory, groups, settings, set, keyHexes, onBack, onParsed } = props
   const provider = settings.provider
   const setProvider = (p: PluginSettings['provider']) => set('provider', p)
-  const prompt = useMemo(() => buildPrompt(inventory, groups, keyHexes, settings.customRules), [inventory, groups, keyHexes, settings.customRules])
+  const prompt = useMemo(
+    () => buildPrompt(inventory, groups, keyHexes, settings.customRules, { scale: settings.scale, neutralFamily: settings.neutralFamily }),
+    [inventory, groups, keyHexes, settings.customRules, settings.scale, settings.neutralFamily],
+  )
   const [response, setResponse] = useState('')
   const [showPrompt, setShowPrompt] = useState(false)
   const [copied, setCopied] = useState(false)
