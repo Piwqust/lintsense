@@ -1,55 +1,64 @@
 // Stage 3 (copy-paste mode) — build the AI prompt from the inventory, and parse
 // + validate the JSON the user pastes back into a two-collection DesignSystem.
 
-import type { DesignSystem, Inventory, MergeGroup, TextToken } from '../shared/types'
+import type { DesignSystem, Inventory, MergeGroup, MergeSuggestion, TextToken } from '../shared/types'
 
 export function buildPrompt(inventory: Inventory, groups: MergeGroup[]): string {
-  const payload = {
-    colors: inventory.colors.map((c) => ({ id: c.id, hex: c.hex, usage: c.usage, samples: c.samples })),
-    type: inventory.type.map((t) => ({
-      id: t.id,
-      family: t.fontFamily,
-      style: t.fontStyle,
-      size: t.fontSize,
-      lineHeight: t.lineHeight,
-      letterSpacing: t.letterSpacing,
-      usage: t.usage,
-    })),
-    suggestedMerges: groups.map((g) => ({ id: g.id, kind: g.kind, members: g.members, reason: g.reason })),
-  }
+  // Compact, columnar inventory: declaring columns once and using one row per
+  // item (instead of repeating JSON keys per object) cuts input tokens ~30-60%
+  // on these uniform arrays. We also drop fields the model doesn't need:
+  // node-name samples, and lineHeight/letterSpacing — the plugin reconstructs
+  // those deterministically from fromIds, so the model never has to echo them.
+  // context = the component/frame a token lives in — the key signal for naming
+  // by PURPOSE (an "Input" text is body, not a heading). Kept as the last,
+  // free-text column so embedded spaces don't break the others.
+  const ctx = (c?: string[]) => (c && c[0] ? ` | ${c[0].slice(0, 24)}` : '')
+  const colors = inventory.colors
+    .map((c) => `${c.id} ${c.hex} ${c.usage.fill} ${c.usage.stroke} ${c.usage.text}${ctx(c.contexts)}`)
+    .join('\n')
+  const type = inventory.type
+    .map((t) => `${t.id} | ${t.fontFamily} | ${t.fontStyle} | ${Math.round(t.fontSize * 100) / 100} | ${t.usage}${ctx(t.contexts)}`)
+    .join('\n')
+  const merges = groups.length ? groups.map((g) => `${g.id} ${g.kind} ${g.members.join(',')}`).join('\n') : '(none)'
 
-  return `You are a design systems expert. Convert the extracted page inventory into a clean, two-tier design system.
+  return `You are a design-systems expert. Turn this page inventory into a clean two-tier design system. Output ONLY minified JSON — no markdown fences, no comments, no trailing commas.
 
 STRUCTURE (two collections)
-- "colorPrimitives": tier-1 raw colors. Names use a fixed family + Tailwind scale: family ∈ {neutral,red,orange,amber,yellow,green,teal,blue,indigo,violet,pink}; scale ∈ {50,100,200,300,400,500,600,700,800,900,950} (neutral may also use 0 = white and 1000 = black). Consolidate near-duplicates; every primitive lists "fromIds".
-- "semanticColors": tier-2 aliases that point at a primitive by name. Name by ROLE, never by value: background/{canvas,subtle,muted,inverse}, surface/{default,raised,overlay}, text/{default,muted,subtle,on-brand,on-inverse,link}, border/{default,subtle,strong,focus}, icon/{default,muted}, brand/{primary,primary-hover,secondary}, feedback/{success,warning,danger,info}. Only include roles the page actually uses.
+- colorPrimitives: tier-1 raw colors. Name = family + Tailwind step: family in {neutral,red,orange,amber,yellow,green,teal,blue,indigo,violet,pink}; step in {50,100,200,300,400,500,600,700,800,900,950} (neutral may also use 0=white, 1000=black). Consolidate near-duplicates; list every source id in fromIds. For a color used at less than 100% opacity, give it an 8-digit #rrggbbaa value and append "/a{pct}" to the name (e.g. neutral/1000/a60) — keep opacity variants as SEPARATE primitives.
+- semanticColors: tier-2 aliases pointing at a primitive by name. Name by ROLE: background/{canvas,subtle,inverse}, surface/{default,raised}, text/{default,muted,on-brand,on-inverse}, border/{default,subtle}, brand/{primary,...}, feedback/{success,warning,danger,info}, icon/{default,muted}. Give EVERY colorPrimitive at least one semantic alias so the published layer is complete — when a color has no standard role, use a descriptive group (accent/*, decorative/*, palette/*).
 
-TYPOGRAPHY (axes are primitives, NEVER baked into names)
-- "fontFamilies": [{ "key": "sans"|"brand"|"mono"|..., "value": "<Figma family>" }]
-- "fontWeights": [{ "key": "regular"|"medium"|"semibold"|"bold"|..., "value": "<Figma style string>" }]
-- "fontSizes": [{ "key": "xs"|"sm"|"md"|"lg"|"xl"|"2xl"|..., "value": <px> }]
-- "textTokens": composites named "{role}/{size}" where role ∈ {display,heading,title,body,label,caption}. Keep EACH distinct weight and italic as its own token: append a weight modifier when the weight is not regular (e.g. body/md-medium, body/md-semibold, body/md-bold) and "-italic" for italic (e.g. body/md-bold-italic); regular upright stays unmodified. Each references familyKey/weightKey/sizeKey and carries lineHeight + letterSpacing.
+TYPOGRAPHY (axes are primitives, never baked into names)
+- fontFamilies: [{key:"sans"|"brand"|"mono"|..., value:"<family>"}]
+- fontWeights: [{key:"regular"|"medium"|"semibold"|"bold"|..., value:"<style>"}]
+- fontSizes: [{key:"xs"|"sm"|"md"|"lg"|"xl"|"2xl"|..., value:<px>}]
+- textTokens: named "{role}/{size}" (role in {display,heading,title,body,label,caption}); append "-{weight}" when weight is not regular (e.g. body/md-semibold) and "-italic" for italics; regular upright stays unmodified. Each references familyKey/weightKey/sizeKey and lists fromIds. Do NOT output lineHeight or letterSpacing — the plugin fills those.
 
 RULES
-- NEVER merge across font family, weight, or italic — those are different styles. Only collapse tokens that are identical in family+weight+italic+line-height+tracking and differ solely by a ≤1px size (use suggestedMerges as the candidates).
-- Never put a raw font-family name in a token name (use the family key, e.g. "-brand", only to disambiguate collisions).
-- Single mode (no light/dark). Preserve lineHeight and letterSpacing unit+value exactly.
+- Use the CONTEXT column to name by PURPOSE, not by size. Text inside an Input/Field/TextArea/Search is body (NOT a heading just because it is large); inside a Button it is a label; a standalone Title/Header/Headline is heading or title; Caption/Hint/Helper is caption. For a color, context hints the semantic role: Button/CTA → brand, Border → border, Background/Surface/Card → background or surface, Icon → icon.
+- Never merge across family, weight, or italic. Only collapse same-style tokens differing by ≤1px (use MERGES as the candidates).
+- Never put a raw font-family name in a token name (use the family key only to disambiguate a collision).
+- Single mode (no light/dark).
 
-Return ONLY valid JSON in exactly this shape:
-{
-  "colorPrimitives": [{ "name": "blue/500", "value": "#0088ff", "fromIds": ["c37"] }],
-  "semanticColors": [{ "name": "brand/primary", "alias": "blue/500" }],
-  "fontFamilies": [{ "key": "sans", "value": "SF Pro" }],
-  "fontWeights": [{ "key": "semibold", "value": "Semibold" }],
-  "fontSizes": [{ "key": "md", "value": 16 }],
-  "textTokens": [
-    { "name": "body/md", "fromIds": ["t10"], "familyKey": "sans", "weightKey": "semibold", "sizeKey": "md",
-      "lineHeight": { "unit": "PIXELS", "value": 20 }, "letterSpacing": { "unit": "PIXELS", "value": -0.4 } }
-  ]
-}
+MERGE ANALYSIS (advisory — list in "suggestedMerges"; do NOT bake these into the system above)
+Be THOROUGH: scan every color and every text style and propose every reasonable consolidation. When unsure, still list it as "optional" — the user curates each one, so surfacing more is better than missing one. Each entry: {kind, from:[names], into:name, rationale, tier}.
+- kind "color": two+ colorPrimitive NAMES that play the same role/accent despite a small value difference (e.g. two near blues both used as the primary action; a 90%-black ≈ pure black). into = the primitive to keep.
+- kind "size": two+ textToken NAMES that share the SAME font family AND the SAME weight and serve the same role at nearby sizes (e.g. body at 14px, 15px and 16px → one). into = the token to keep. A size merge MUST NEVER change a font — only group tokens whose family and weight are identical.
+- kind "role": two+ semanticColor NAMES that are redundant (e.g. border/subtle ≈ border/default). into = the role to keep.
+- rationale: one short sentence saying WHY. tier: "recommended" when confident it improves the system, otherwise "optional".
+- Reference ONLY names you defined above. NEVER propose merging across font family, weight, or italic — those are distinct styles, not duplicates.
 
 INVENTORY
-${JSON.stringify(payload, null, 2)}`
+COLORS (columns: id hex fillCount strokeCount textCount | context)
+${colors}
+
+TYPE (columns: id | family | style | sizePx | usage | context)
+${type}
+
+MERGES (suggested; columns: id kind memberIds)
+${merges}
+
+Return JSON exactly like (minified, one line):
+{"colorPrimitives":[{"name":"blue/500","value":"#2d6cdf","fromIds":["c7","c8"]}],"semanticColors":[{"name":"brand/primary","alias":"blue/500"}],"fontFamilies":[{"key":"sans","value":"Inter"}],"fontWeights":[{"key":"semibold","value":"Semibold"}],"fontSizes":[{"key":"md","value":16}],"textTokens":[{"name":"body/md","fromIds":["t3"],"familyKey":"sans","weightKey":"semibold","sizeKey":"md"}],"suggestedMerges":[{"kind":"size","from":["body/sm"],"into":"body/md","rationale":"14px and 16px body text serve the same role.","tier":"recommended"},{"kind":"color","from":["blue/400"],"into":"blue/500","rationale":"Both are used for the primary action.","tier":"optional"}]}`
 }
 
 export type ParseResult = { ok: true; system: DesignSystem } | { ok: false; errors: string[] }
@@ -98,8 +107,8 @@ function validate(data: unknown): ParseResult {
   colorPrimitives.forEach((t, i) => {
     if (typeof t.name !== 'string') errors.push(`colorPrimitives[${i}].name must be a string.`)
     else primitiveNames.add(t.name)
-    if (typeof t.value !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(String(t.value)))
-      errors.push(`colorPrimitives[${i}].value must be a #rrggbb hex.`)
+    if (typeof t.value !== 'string' || !/^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(String(t.value)))
+      errors.push(`colorPrimitives[${i}].value must be a #rrggbb or #rrggbbaa hex.`)
   })
   semanticColors.forEach((t, i) => {
     if (typeof t.alias === 'string' && !primitiveNames.has(t.alias))
@@ -146,5 +155,47 @@ function validate(data: unknown): ParseResult {
     fontSizes: fontSizes.map((s) => ({ key: String(s.key), value: Number(s.value) })),
     textTokens: resolvedText,
   }
+  const suggested = parseSuggestions(obj.suggestedMerges, system)
+  if (suggested.length) system.suggestedMerges = suggested
   return { ok: true, system }
+}
+
+/** Parse the advisory "suggestedMerges" array, dropping any entry whose names
+ *  don't resolve to an item of the right kind in the built system. Ids are
+ *  assigned positionally so they're always unique (the model needn't supply
+ *  them). */
+function parseSuggestions(raw: unknown, system: DesignSystem): MergeSuggestion[] {
+  if (!Array.isArray(raw)) return []
+  const pools: Record<MergeSuggestion['kind'], Set<string>> = {
+    color: new Set(system.colorPrimitives.map((p) => p.name)),
+    size: new Set(system.textTokens.map((t) => t.name)),
+    role: new Set(system.semanticColors.map((s) => s.name)),
+  }
+  const out: MergeSuggestion[] = []
+  for (const entry of raw as Record<string, unknown>[]) {
+    const kind = entry.kind
+    if (kind !== 'color' && kind !== 'size' && kind !== 'role') continue
+    const pool = pools[kind]
+    const into = String(entry.into ?? '')
+    const from = (Array.isArray(entry.from) ? (entry.from as unknown[]).map(String) : []).filter(
+      (n) => n !== into && pool.has(n),
+    )
+    if (!pool.has(into) || !from.length) continue // unresolved survivor or no valid members
+    // Font-safety lock: a size merge may only group tokens of the identical
+    // family + weight — never silently change a font (drop if it would).
+    if (kind === 'size') {
+      const tok = new Map(system.textTokens.map((t) => [t.name, t]))
+      const keep = tok.get(into)!
+      if (!from.every((n) => tok.get(n)!.fontFamily === keep.fontFamily && tok.get(n)!.fontStyle === keep.fontStyle)) continue
+    }
+    out.push({
+      id: `s${out.length}`,
+      kind,
+      from,
+      into,
+      rationale: typeof entry.rationale === 'string' ? entry.rationale : '',
+      tier: entry.tier === 'recommended' ? 'recommended' : 'optional',
+    })
+  }
+  return out
 }

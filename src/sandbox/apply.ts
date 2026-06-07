@@ -32,6 +32,30 @@ async function variablesByName(ids: readonly string[]): Promise<Map<string, Vari
   return map
 }
 
+const normStyle = (s: string) => s.toLowerCase().replace(/\s+/g, '')
+
+/** family -> (normalized style -> actual installed style), so we can map a
+ *  requested style onto whatever variant the user has (e.g. "Semibold" → the
+ *  installed "Semi Bold"). */
+async function buildFontIndex(): Promise<Map<string, Map<string, string>>> {
+  const idx = new Map<string, Map<string, string>>()
+  for (const f of await figma.listAvailableFontsAsync()) {
+    const fam = f.fontName.family
+    let m = idx.get(fam)
+    if (!m) { m = new Map(); idx.set(fam, m) }
+    m.set(normStyle(f.fontName.style), f.fontName.style)
+  }
+  return idx
+}
+
+/** Installed FontName matching the requested family/style, ignoring case and
+ *  spaces ("Semibold" → the installed "Semi Bold"). null when the exact weight
+ *  isn't installed — we skip rather than silently substitute a different weight. */
+function resolveFont(family: string, style: string, idx: Map<string, Map<string, string>>): FontName | null {
+  const actual = idx.get(family)?.get(normStyle(style))
+  return actual ? { family, style: actual } : null
+}
+
 export async function applySystem(system: DesignSystem, options?: ApplyOptions): Promise<ApplyResult> {
   const hidePrimitives = options?.hidePrimitives ?? true
   const createStyles = options?.createStyles ?? false
@@ -150,6 +174,9 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
   }
 
   // --- semantic color aliases + paint styles ---
+  // primitive name -> its semantic variable, so layer rebinding can target the
+  // published semantic token instead of the hidden primitive (first alias wins).
+  const semByPrimitive = new Map<string, Variable>()
   for (const sem of system.semanticColors) {
     const target = colorVars.get(sem.alias)
     if (!target) {
@@ -163,6 +190,7 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
         result.variables++
       }
       alias.setValueForMode(sMode, figma.variables.createVariableAlias(target))
+      if (!semByPrimitive.has(sem.alias)) semByPrimitive.set(sem.alias, alias)
 
       // Minimize color-style creation: variables are applied directly, so a
       // paint style per token is mostly legacy clutter. Only create one when
@@ -186,10 +214,17 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
   }
 
   // --- text styles (literal values, then best-effort variable binding) ---
+  // Resolve each token's font to a style the user actually has installed, so a
+  // normalized weight ("Semibold" vs the real "Semi Bold") doesn't fail to load.
+  const fontIndex = await buildFontIndex()
   const tokenStyles: { token: TextToken; styleId: string }[] = []
   for (const token of system.textTokens) {
     try {
-      const fontName: FontName = { family: token.fontFamily, style: token.fontStyle }
+      const fontName = resolveFont(token.fontFamily, token.fontStyle, fontIndex)
+      if (!fontName) {
+        result.errors.push(`text ${token.name}: font "${token.fontFamily} ${token.fontStyle}" is not available`)
+        continue
+      }
       await figma.loadFontAsync(fontName)
       let style = existingTextStyles.find(s => s.name === token.name)
       if (!style) {
@@ -220,7 +255,7 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
 
   // --- rebind existing page layers to the new tokens ---
   if (options?.rebindLayers ?? true) {
-    await rebindLayers(system, colorVars, tokenStyles, options?.mergeDeltaE ?? 2, !!options?.rebindAllPages, result)
+    await rebindLayers(system, colorVars, semByPrimitive, tokenStyles, options?.mergeDeltaE ?? 2, !!options?.rebindAllPages, result)
   }
 
   return result
@@ -229,14 +264,16 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
 // --- layer rebinding --------------------------------------------------------
 
 interface PrimEntry {
-  v: Variable
+  v: Variable // the variable to bind (semantic when available, else primitive)
   hex: string
+  alpha: number // the token's opacity (0..1), so we don't bind a 60% token to a 100% fill
 }
 
-function nearestPrimitive(prims: PrimEntry[], hex: string, threshold: number): PrimEntry | undefined {
+function nearestPrimitive(prims: PrimEntry[], hex: string, threshold: number, alpha: number): PrimEntry | undefined {
   let best: PrimEntry | undefined
   let bestD = Infinity
   for (const p of prims) {
+    if (Math.abs(p.alpha - alpha) > 0.04) continue // match opacity too, not just hue
     const d = deltaE2000(hex, p.hex)
     if (d < bestD) {
       bestD = d
@@ -246,17 +283,30 @@ function nearestPrimitive(prims: PrimEntry[], hex: string, threshold: number): P
   return best && bestD <= threshold ? best : undefined
 }
 
+/** Bind a paint's solid color to the nearest color variable, returning the
+ *  (possibly new) paint and 1 if a color was newly bound. Gradients are ignored
+ *  on purpose: their stops aren't extracted as palette colors, and Figma has no
+ *  gradient variable type. Colors already bound to a variable are left as-is. */
+function bindPaint(paint: Paint, prims: PrimEntry[], threshold: number): { paint: Paint; count: number } {
+  if (paint.type === 'SOLID' && paint.visible !== false && !paint.boundVariables?.color) {
+    const best = nearestPrimitive(prims, rgbToHex(paint.color), threshold, paint.opacity ?? 1)
+    if (best) return { paint: figma.variables.setBoundVariableForPaint(paint, 'color', best.v), count: 1 }
+  }
+  return { paint, count: 0 }
+}
+
+// Paint types Figma accepts when writing a fills/strokes array. A node carrying
+// any other type (e.g. the newer PATTERN paint) can't have its array reassigned —
+// the write re-validates every entry and rejects the unknown one — so we skip it.
+const WRITABLE_PAINTS = new Set<string>(['SOLID', 'GRADIENT_LINEAR', 'GRADIENT_RADIAL', 'GRADIENT_ANGULAR', 'GRADIENT_DIAMOND', 'IMAGE', 'VIDEO'])
+
 function rebindPaints(paints: readonly Paint[], prims: PrimEntry[], threshold: number): { paints: Paint[]; count: number } | null {
+  if (paints.some((p) => !WRITABLE_PAINTS.has(p.type))) return null
   let count = 0
   const out = paints.map((p) => {
-    if (p.type === 'SOLID' && p.visible !== false) {
-      const best = nearestPrimitive(prims, rgbToHex(p.color), threshold)
-      if (best) {
-        count++
-        return figma.variables.setBoundVariableForPaint(p, 'color', best.v)
-      }
-    }
-    return p
+    const r = bindPaint(p, prims, threshold)
+    count += r.count
+    return r.paint
   })
   return count > 0 ? { paints: out, count } : null
 }
@@ -284,13 +334,21 @@ function pickTextStyle(entries: { token: TextToken; styleId: string }[], family:
 async function rebindLayers(
   system: DesignSystem,
   colorVars: Map<string, Variable>,
+  semByPrimitive: Map<string, Variable>,
   tokenStyles: { token: TextToken; styleId: string }[],
   mergeDeltaE: number,
   allPages: boolean,
   result: ApplyResult,
 ): Promise<void> {
+  // Bind layers to the SEMANTIC variable when the primitive has one (the
+  // published, user-facing token), else the primitive. alpha is parsed from the
+  // 8-digit value so an opacity token isn't matched to a fully-opaque fill.
   const prims: PrimEntry[] = system.colorPrimitives
-    .map((p) => ({ v: colorVars.get(p.name), hex: p.value }))
+    .map((p) => ({
+      v: semByPrimitive.get(p.name) ?? colorVars.get(p.name),
+      hex: p.value,
+      alpha: p.value.length >= 9 ? parseInt(p.value.slice(7, 9), 16) / 255 : 1,
+    }))
     .filter((e): e is PrimEntry => !!e.v)
   const threshold = Math.max(mergeDeltaE, 1) + 0.5
   const hasText = tokenStyles.length > 0
@@ -387,20 +445,14 @@ async function bindStylesToVariables(
   for (const id of styleIds) {
     try {
       const style = await figma.getStyleByIdAsync(id)
-      if (!style || style.type !== 'PAINT') continue
+      // Remote (library) styles are read-only — we can't bind variables into them.
+      if (!style || style.type !== 'PAINT' || style.remote) continue
       const ps = style as PaintStyle
       let count = 0
       const paints = ps.paints.map((p) => {
-        // Only solid paints carry a single bindable color; gradients are left
-        // untouched (per-stop binding isn't supported here).
-        if (p.type === 'SOLID' && p.visible !== false && !p.boundVariables?.color) {
-          const best = nearestPrimitive(prims, rgbToHex(p.color), threshold)
-          if (best) {
-            count++
-            return figma.variables.setBoundVariableForPaint(p, 'color', best.v)
-          }
-        }
-        return p
+        const r = bindPaint(p, prims, threshold)
+        count += r.count
+        return r.paint
       })
       if (count > 0) {
         ps.paints = paints

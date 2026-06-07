@@ -2,9 +2,11 @@
 import { contrastRatio, deltaE2000, hexToOklch } from '../src/core/color'
 import { clusterAll } from '../src/core/cluster'
 import { estimateResult } from '../src/core/estimate'
-import { buildHeuristicSystem } from '../src/core/heuristic'
+import { buildHeuristicSystem, colorRoleFromContext, roleFromContext } from '../src/core/heuristic'
+import { applyMergeSuggestions } from '../src/core/merge'
 import { annotatePages } from '../src/core/pages'
 import { parseSystem } from '../src/core/prompt'
+import { reconcileText } from '../src/core/reconcile'
 import { groupByHue, groupPrimitives } from '../src/core/ramp'
 import { validateSystem, validateTokenName } from '../src/core/validate'
 import { toDTCG } from '../src/core/export'
@@ -187,6 +189,94 @@ const inv: Inventory = {
   const bluePrim = sysP.colorPrimitives.find((p) => p.value === '#2d6cdf')
   check('page-specific color tagged with its page only', !!bluePrim && bluePrim.pages!.length === 1 && bluePrim.pages![0] === 'Home')
   check('text token carries its page', sysP.textTokens.some((t) => (t.pages ?? []).includes('Checkout')))
+
+  // --- reconcileText: AI omits line-height/letter-spacing; the plugin must
+  // restore them from the token's source nodes (else the AI path loses them) ---
+  const aiNoDetails = parseSystem(
+    '{"colorPrimitives":[],"semanticColors":[],"fontFamilies":[{"key":"sans","value":"Inter"}],"fontWeights":[{"key":"regular","value":"Regular"}],"fontSizes":[{"key":"md","value":16}],"textTokens":[{"name":"body/md","fromIds":["t1"],"familyKey":"sans","weightKey":"regular","sizeKey":"md"}]}',
+  )
+  check('AI reply without lh/ls defaults to AUTO', aiNoDetails.ok && aiNoDetails.system.textTokens[0].lineHeight.unit === 'AUTO')
+  if (aiNoDetails.ok) {
+    const recon = reconcileText(aiNoDetails.system, inv)
+    const tok = recon.textTokens[0]
+    check('reconcile restores line-height from source node', tok.lineHeight.unit === 'PIXELS' && (tok.lineHeight as { value: number }).value === 24)
+    check('reconcile leaves resolved literals intact', tok.fontFamily === 'Inter' && tok.fontSize === 16)
+  }
+
+  // --- merge suggestions: parse + deterministic apply --------------------------
+  const mergeReply = parseSystem(
+    '{"colorPrimitives":[{"name":"blue/500","value":"#2d6cdf","fromIds":["c0"]},{"name":"blue/600","value":"#2a63c8","fromIds":["c1"]}],"semanticColors":[{"name":"brand/primary","alias":"blue/500"},{"name":"brand/secondary","alias":"blue/600"}],"fontFamilies":[{"key":"sans","value":"Inter"}],"fontWeights":[{"key":"regular","value":"Regular"}],"fontSizes":[{"key":"sm","value":14},{"key":"md","value":16}],"textTokens":[{"name":"body/sm","fromIds":["t2"],"familyKey":"sans","weightKey":"regular","sizeKey":"sm"},{"name":"body/md","fromIds":["t1"],"familyKey":"sans","weightKey":"regular","sizeKey":"md"}],"suggestedMerges":[{"kind":"color","from":["blue/600"],"into":"blue/500","rationale":"both primary","tier":"recommended"},{"kind":"size","from":["body/sm"],"into":"body/md","rationale":"both body","tier":"optional"},{"kind":"role","from":["brand/secondary"],"into":"brand/primary","rationale":"redundant","tier":"optional"},{"kind":"color","from":["ghost/999"],"into":"blue/500","rationale":"unresolved","tier":"optional"}]}',
+  )
+  check('parses suggestedMerges, drops unresolved refs', mergeReply.ok && (mergeReply.system.suggestedMerges ?? []).length === 3)
+  check('suggestions get positional ids', mergeReply.ok && mergeReply.system.suggestedMerges![0].id === 's0')
+
+  // font safety: a size merge across different families must be dropped at parse
+  const crossFont = parseSystem(
+    '{"colorPrimitives":[],"semanticColors":[],"fontFamilies":[{"key":"sans","value":"Inter"},{"key":"brand","value":"Poppins"}],"fontWeights":[{"key":"regular","value":"Regular"}],"fontSizes":[{"key":"sm","value":12}],"textTokens":[{"name":"caption/sm","fromIds":["t1"],"familyKey":"sans","weightKey":"regular","sizeKey":"sm"},{"name":"caption/sm-brand","fromIds":["t2"],"familyKey":"brand","weightKey":"regular","sizeKey":"sm"}],"suggestedMerges":[{"kind":"size","from":["caption/sm-brand"],"into":"caption/sm","rationale":"unify caption fonts","tier":"optional"}]}',
+  )
+  check('drops cross-font size merge (font safety)', crossFont.ok && (crossFont.system.suggestedMerges ?? []).length === 0)
+
+  if (mergeReply.ok) {
+    const base = mergeReply.system
+
+    const c = applyMergeSuggestions(base, new Set(['s0'])) // color fold
+    const blue500 = c.colorPrimitives.find((p) => p.name === 'blue/500')
+    check('color fold removes the folded primitive', c.colorPrimitives.length === 1)
+    check('color fold combines fromIds', !!blue500 && blue500.fromIds.includes('c0') && blue500.fromIds.includes('c1'))
+    check('color fold repoints the alias', c.semanticColors.find((s) => s.name === 'brand/secondary')!.alias === 'blue/500')
+
+    const z = applyMergeSuggestions(base, new Set(['s1'])) // size fold
+    const bodymd = z.textTokens.find((t) => t.name === 'body/md')
+    check('size fold removes the folded token', z.textTokens.length === 1)
+    check('size fold combines fromIds', !!bodymd && bodymd.fromIds.includes('t1') && bodymd.fromIds.includes('t2'))
+    check('size fold drops the orphaned font size', z.fontSizes.length === 1 && z.fontSizes[0].key === 'md')
+
+    const r = applyMergeSuggestions(base, new Set(['s2'])) // role fold
+    check('role fold removes the redundant role', r.semanticColors.length === 1 && r.semanticColors[0].name === 'brand/primary')
+
+    const none = applyMergeSuggestions(base, new Set())
+    check('empty accepted set == base (reversible)', none.colorPrimitives.length === 2 && none.textTokens.length === 2 && none.semanticColors.length === 2)
+    check('apply does not mutate the base', base.colorPrimitives.length === 2 && base.textTokens.length === 2)
+  }
+
+  check('heuristic attaches a suggestedMerges array', Array.isArray(system.suggestedMerges))
+
+  // --- A. context-based naming --------------------------------------------------
+  check('roleFromContext: input/field → body', roleFromContext(['TextField']) === 'body')
+  check('roleFromContext: button → label', roleFromContext(['Primary Button']) === 'label')
+  check('roleFromContext: no hint → null', roleFromContext(['Random Frame']) === null)
+  check('colorRoleFromContext: button → brand', colorRoleFromContext(['CTA Button']) === 'brand')
+  const invCtx: Inventory = {
+    meta: { pageName: 'Ctx', nodesScanned: 1, scope: 'page' },
+    colors: [],
+    type: [
+      { id: 'x', fontFamily: 'Inter', fontStyle: 'Regular', fontSize: 26, lineHeight: { unit: 'AUTO' }, letterSpacing: { unit: 'PERCENT', value: 0 }, textCase: 'ORIGINAL', textDecoration: 'NONE', usage: 5, samples: [], contexts: ['Input field'] },
+    ],
+  }
+  const sysCtx = buildHeuristicSystem(invCtx, await clusterAll(invCtx))
+  check('context overrides size: 26px input text → body, not heading', sysCtx.textTokens.every((t) => t.name.startsWith('body/')))
+
+  // --- B. opacity variants as distinct tokens ----------------------------------
+  const invOp: Inventory = {
+    meta: { pageName: 'Op', nodesScanned: 2, scope: 'page' },
+    colors: [
+      { id: 'o0', hex: '#060606', opacity: 1, usage: { fill: 5, stroke: 0, text: 0 }, samples: [] },
+      { id: 'o1', hex: '#060606', opacity: 0.6, usage: { fill: 3, stroke: 0, text: 0 }, samples: [] },
+    ],
+    type: [],
+  }
+  const gOp = await clusterAll(invOp)
+  check('opacity variants are not merged', !gOp.some((g) => g.kind === 'color'))
+  const sysOp = buildHeuristicSystem(invOp, gOp)
+  check('opacity variants yield two primitives', sysOp.colorPrimitives.length === 2)
+  check('alpha primitive gets /a{pct} name + 8-digit value', sysOp.colorPrimitives.some((p) => /\/a60$/.test(p.name) && /^#[0-9a-f]{8}$/i.test(p.value)))
+  check('opaque primitive keeps 6-digit value', sysOp.colorPrimitives.some((p) => p.value === '#060606'))
+  const alpha8 = parseSystem('{"colorPrimitives":[{"name":"neutral/1000/a60","value":"#06060699","fromIds":["c0"]}],"semanticColors":[],"fontFamilies":[],"fontWeights":[],"fontSizes":[],"textTokens":[]}')
+  check('parser accepts #rrggbbaa value', alpha8.ok)
+
+  // --- C. a semantic role for every color --------------------------------------
+  const aliasedOp = new Set(sysOp.semanticColors.map((s) => s.alias))
+  check('every primitive has a semantic alias (full coverage)', sysOp.colorPrimitives.every((p) => aliasedOp.has(p.name)))
 
   console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
   process.exit(failed === 0 ? 0 : 1)

@@ -86,6 +86,10 @@ const dict = {
   },
 
   // 4. refine
+  mergeSuggestions: { en: 'Merge suggestions', ru: 'Предложения по слиянию' },
+  tierRecommended: { en: 'Recommended', ru: 'Рекомендуемые' },
+  tierOptional: { en: 'Optional', ru: 'Опциональные' },
+  swapRole: { en: 'Swap this color with another role', ru: 'Поменять цвет с другой ролью' },
   collPrimitives: { en: 'Primitives', ru: 'Примитивы' },
   collSemantic: { en: 'Semantic', ru: 'Семантика' },
   collSemanticSub: { en: '{c} color · {t} text', ru: 'цвет {c} · текст {t}' },

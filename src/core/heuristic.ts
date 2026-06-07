@@ -12,11 +12,13 @@ import type {
   LetterSpacingToken,
   LineHeightToken,
   MergeGroup,
+  MergeSuggestion,
   RawColor,
+  RawTextToken,
   SemanticColor,
   TextToken,
 } from '../shared/types'
-import { hexToOklch } from './color'
+import { deltaE2000, hexToOklch } from './color'
 
 // --- color naming -----------------------------------------------------------
 
@@ -123,6 +125,32 @@ function roleBand(size: number): string {
   return 'caption'
 }
 
+/** Infer a text role from the container the token lives in, so purpose beats
+ *  size (an 18px text inside an "Input" is body, not a heading). null = no hint,
+ *  fall back to the size band. */
+export function roleFromContext(contexts?: string[]): string | null {
+  const s = (contexts ?? []).join(' ').toLowerCase()
+  if (!s) return null
+  if (/input|field|textarea|search/.test(s)) return 'body'
+  if (/button|btn|cta/.test(s)) return 'label'
+  if (/caption|hint|helper|footnote|tooltip/.test(s)) return 'caption'
+  if (/title|header|headline|heading/.test(s)) return 'heading'
+  return null
+}
+
+/** Infer a color's semantic-role group from its container (button → brand, etc).
+ *  null = no hint; the fallback uses a generic palette/* group instead. */
+export function colorRoleFromContext(contexts?: string[]): string | null {
+  const s = (contexts ?? []).join(' ').toLowerCase()
+  if (!s) return null
+  if (/button|cta|primary|brand/.test(s)) return 'brand'
+  if (/border|stroke|outline|divider/.test(s)) return 'border'
+  if (/background|canvas|backdrop/.test(s)) return 'background'
+  if (/surface|card|sheet|panel|modal/.test(s)) return 'surface'
+  if (/icon/.test(s)) return 'icon'
+  return null
+}
+
 const SIZE_LADDER = ['3xs', '2xs', 'xs', 'sm', 'md', 'lg', 'xl', '2xl', '3xl', '4xl', '5xl', '6xl', '7xl', '8xl', '9xl']
 
 function weightValue(style: string): number {
@@ -180,12 +208,19 @@ export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: Merge
   const usedColorNames = new Set<string>()
   const colorPrimitives: ColorPrimitive[] = []
   const primitiveOfRep = new Map<string, string>() // repId -> primitive name
+  const primCtx = new Map<string, string[]>() // primitive name -> source contexts
   for (const [repId, members] of repToMembers) {
     const rep = colorById.get(repId)!
     const family = colorFamily(rep.hex)
-    const name = colorName(family, lightnessStep(rep.hex, family === 'neutral'), usedColorNames)
-    colorPrimitives.push({ name, value: rep.hex, fromIds: members })
+    const step = lightnessStep(rep.hex, family === 'neutral')
+    const pct = Math.round(rep.opacity * 100)
+    // A non-opaque color keeps its hue/step and gains an /a{pct} segment + an
+    // 8-digit value, so opacity variants are distinct, valid tokens.
+    const name = pct < 100 ? uniqueName(`${family}/${step}/a${pct}`, usedColorNames) : colorName(family, step, usedColorNames)
+    const value = pct < 100 ? rep.hex + Math.round(rep.opacity * 255).toString(16).padStart(2, '0') : rep.hex
+    colorPrimitives.push({ name, value, fromIds: members })
     primitiveOfRep.set(repId, name)
+    primCtx.set(name, rep.contexts ?? [])
   }
   const primitiveOf = (colorId: string) => primitiveOfRep.get(colorRepOf(colorId))
 
@@ -213,11 +248,25 @@ export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: Merge
   addRole('border/default', topBy(neutrals.filter((c) => light(c) >= 0.7 && light(c) < 0.9), (c) => c.usage.stroke))
   addRole('border/subtle', topBy(neutrals.filter((c) => light(c) >= 0.85), (c) => c.usage.stroke))
 
+  // Brand = the most-prominent chromatic color overall. Score by TOTAL usage
+  // (fill + stroke + text), not fills alone: brand accents commonly appear as
+  // borders, icons, and links too, and a fill-only score missed those.
   const chromatic = inventory.colors.filter((c) => !isNeutral(c))
-  addRole('brand/primary', topBy(chromatic, (c) => c.usage.fill))
+  addRole('brand/primary', topBy(chromatic, colorTotal))
   addRole('feedback/danger', topBy(chromatic.filter((c) => colorFamily(c.hex) === 'red'), colorTotal))
   addRole('feedback/success', topBy(chromatic.filter((c) => colorFamily(c.hex) === 'green'), colorTotal))
   addRole('feedback/warning', topBy(chromatic.filter((c) => ['amber', 'orange', 'yellow'].includes(colorFamily(c.hex))), colorTotal))
+
+  // Every primitive must be reachable via the published Semantic collection, so
+  // give any still-unaliased primitive a fallback role (context group if known,
+  // else palette/{name}). Primitives stay hidden; semantics are what designers use.
+  const aliasedPrims = new Set(semanticColors.map((s) => s.alias))
+  for (const prim of colorPrimitives) {
+    if (aliasedPrims.has(prim.name)) continue
+    const group = colorRoleFromContext(primCtx.get(prim.name))
+    const dashed = prim.name.replace(/\//g, '-')
+    semanticColors.push({ name: uniqueName(group ? `${group}/${dashed}` : `palette/${dashed}`, usedRoles), alias: prim.name })
+  }
 
   // 4. font family primitives (one key per distinct family)
   const familyStats = new Map<string, { usage: number; maxSize: number }>()
@@ -307,7 +356,7 @@ export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: Merge
       const wName = weightName(rep.fontStyle)
       if (wName !== 'regular') mods.push(wName)
       if (isItalic(rep.fontStyle)) mods.push('italic')
-      let role = `${roleBand(rep.fontSize)}/${sizeKey}`
+      let role = `${roleFromContext(rep.contexts) ?? roleBand(rep.fontSize)}/${sizeKey}`
       if (mods.length) role += `-${mods.join('-')}`
       // On collision (same role/size/weight across families) qualify with the
       // family KEY (e.g. body/md-brand) — never the raw font name.
@@ -355,7 +404,101 @@ export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: Merge
       }
     })
 
-  return { colorPrimitives, semanticColors, fontFamilies, fontWeights, fontSizes, lineHeights, letterSpacings, textTokens }
+  const suggestedMerges = heuristicSuggestions(colorPrimitives, semanticColors, textTokens, colorById, typeById)
+  return { colorPrimitives, semanticColors, fontFamilies, fontWeights, fontSizes, lineHeights, letterSpacings, textTokens, suggestedMerges }
+}
+
+// --- same-purpose merge suggestions (no-AI parity) --------------------------
+// Lower-confidence cousins of the AI's analysis so Instant-draft also offers
+// curation. All "color"/"size" suggestions are optional (judgment calls);
+// roles aliasing the same primitive are recommended (identical values).
+
+function heuristicSuggestions(
+  colorPrimitives: ColorPrimitive[],
+  semanticColors: SemanticColor[],
+  textTokens: TextToken[],
+  colorById: Map<string, RawColor>,
+  typeById: Map<string, RawTextToken>,
+): MergeSuggestion[] {
+  const out: MergeSuggestion[] = []
+  const nextId = () => `s${out.length}`
+
+  // colors: within a family, fold a near-duplicate step (ΔE just past the
+  // auto-merge threshold, ≤6) into the family's most-used color. The ΔE gate
+  // keeps a real 50–950 ramp intact (adjacent steps are much farther apart).
+  const primUsage = (p: ColorPrimitive) =>
+    p.fromIds.reduce((u, id) => u + (colorById.has(id) ? colorTotal(colorById.get(id)!) : 0), 0)
+  const byFamily = new Map<string, ColorPrimitive[]>()
+  for (const p of colorPrimitives) {
+    const fam = colorFamily(p.value)
+    ;(byFamily.get(fam) ?? byFamily.set(fam, []).get(fam)!).push(p)
+  }
+  for (const [fam, prims] of byFamily) {
+    if (prims.length < 2) continue
+    const sorted = [...prims].sort((a, b) => primUsage(b) - primUsage(a))
+    const into = sorted[0]
+    for (const p of sorted.slice(1)) {
+      const d = deltaE2000(into.value, p.value)
+      if (d > 2 && d <= 6) {
+        out.push({
+          id: nextId(),
+          kind: 'color',
+          from: [p.name],
+          into: into.name,
+          rationale: `${p.name} and ${into.name} are nearly the same ${fam} (ΔE ${d.toFixed(1)}).`,
+          tier: 'optional',
+        })
+      }
+    }
+  }
+
+  // sizes: same family + style, sizes within 2px — fold the lower-usage token
+  // into the higher-usage one (the "14px and 16px are both body" case).
+  const tokUsage = (t: TextToken) => t.fromIds.reduce((u, id) => u + (typeById.get(id)?.usage ?? 0), 0)
+  const byStyle = new Map<string, TextToken[]>()
+  for (const t of textTokens) {
+    const k = `${t.fontFamily}|${t.fontStyle}`
+    ;(byStyle.get(k) ?? byStyle.set(k, []).get(k)!).push(t)
+  }
+  for (const toks of byStyle.values()) {
+    if (toks.length < 2) continue
+    const sorted = [...toks].sort((a, b) => a.fontSize - b.fontSize)
+    for (let i = 1; i < sorted.length; i++) {
+      const a = sorted[i - 1]
+      const b = sorted[i]
+      if (b.fontSize - a.fontSize > 0 && b.fontSize - a.fontSize <= 2) {
+        const [hi, lo] = tokUsage(a) >= tokUsage(b) ? [a, b] : [b, a]
+        out.push({
+          id: nextId(),
+          kind: 'size',
+          from: [lo.name],
+          into: hi.name,
+          rationale: `${a.name} (${Math.round(a.fontSize)}px) and ${b.name} (${Math.round(b.fontSize)}px) are nearly the same size.`,
+          tier: 'optional',
+        })
+      }
+    }
+  }
+
+  // roles: two+ roles aliasing the SAME primitive are redundant — recommend
+  // keeping the first and folding the rest.
+  const byAlias = new Map<string, SemanticColor[]>()
+  for (const s of semanticColors) {
+    ;(byAlias.get(s.alias) ?? byAlias.set(s.alias, []).get(s.alias)!).push(s)
+  }
+  for (const [alias, roles] of byAlias) {
+    if (roles.length < 2) continue
+    out.push({
+      id: nextId(),
+      kind: 'role',
+      from: roles.slice(1).map((r) => r.name),
+      into: roles[0].name,
+      rationale: `${roles.map((r) => r.name).join(', ')} all map to ${alias}.`,
+      tier: 'recommended',
+    })
+  }
+
+  return out
 }
 
 function topBy<T>(items: T[], score: (x: T) => number): T | undefined {

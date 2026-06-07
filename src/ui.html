@@ -778,6 +778,15 @@
         border-color: var(--danger);
         background: var(--danger-dim);
       }
+      /* alias repoint picker sits compact at the end of a role row, so the role
+         name keeps the flexible space rather than the (otherwise 100%) select */
+      .token-row .select {
+        flex: 0 0 auto;
+        width: auto;
+        max-width: 124px;
+        font-size: 11px;
+        padding: 5px 24px 5px 8px;
+      }
 
       /* contrast badge */
       .contrast {

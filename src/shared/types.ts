@@ -46,6 +46,7 @@ export interface RawColor {
   opacity: number
   usage: { fill: number; stroke: number; text: number }
   samples: string[] // node names where it appears
+  contexts?: string[] // nearest component/frame names (for purpose-based naming)
   pages?: string[] // page names where it appears (set during extraction)
 }
 
@@ -60,6 +61,7 @@ export interface RawTextToken {
   textDecoration: string
   usage: number
   samples: string[]
+  contexts?: string[] // nearest component/frame names (for purpose-based naming)
   pages?: string[] // page names where it appears (set during extraction)
 }
 
@@ -153,6 +155,23 @@ export interface TextToken {
   pages?: string[] // pages this text style appears on (filled by annotatePages)
 }
 
+/**
+ * A same-purpose consolidation the AI proposes but does NOT bake into the base
+ * system — the user curates these in Refine. `from`/`into` are names of items in
+ * the built system (the kind says which list): color = ColorPrimitive names,
+ * size = TextToken names, role = SemanticColor names. Applied deterministically
+ * and reversibly by core/merge.ts.
+ */
+export type MergeKind = 'color' | 'size' | 'role'
+export interface MergeSuggestion {
+  id: string // 's0' (parser assigns if missing)
+  kind: MergeKind
+  from: string[] // names to fold away
+  into: string // survivor name to keep
+  rationale: string // one-sentence analysis/conclusion
+  tier: 'recommended' | 'optional' // recommended => default ON
+}
+
 export interface DesignSystem {
   colorPrimitives: ColorPrimitive[]
   semanticColors: SemanticColor[]
@@ -162,6 +181,8 @@ export interface DesignSystem {
   lineHeights?: LineHeightToken[]
   letterSpacings?: LetterSpacingToken[]
   textTokens: TextToken[]
+  /** AI/heuristic same-purpose merge proposals, curated in Refine. */
+  suggestedMerges?: MergeSuggestion[]
 }
 
 // ---------------------------------------------------------------------------

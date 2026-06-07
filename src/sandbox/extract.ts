@@ -42,6 +42,20 @@ function selectionNodes(): SceneNode[] {
   return out
 }
 
+/** The most informative container name above a node, so tokens can be named by
+ *  PURPOSE rather than size: the nearest component/instance (best signal), else
+ *  the nearest frame/section. Empty when there's no meaningful ancestor. */
+function nodeContext(node: BaseNode): string {
+  let n: BaseNode | null = node.parent
+  let frame = ''
+  while (n && n.type !== 'PAGE' && n.type !== 'DOCUMENT') {
+    if (n.type === 'COMPONENT' || n.type === 'INSTANCE' || n.type === 'COMPONENT_SET') return n.name
+    if (!frame && (n.type === 'FRAME' || n.type === 'SECTION')) frame = n.name
+    n = n.parent
+  }
+  return frame
+}
+
 export async function extractInventory(scope: ScanScope = 'page'): Promise<Inventory> {
   const colorMap = new Map<string, RawColor>()
   const typeMap = new Map<string, RawTextToken>()
@@ -53,59 +67,55 @@ export async function extractInventory(scope: ScanScope = 'page'): Promise<Inven
     if (value && arr.length < cap && !arr.includes(value)) arr.push(value)
   }
 
-  function addColor(hex: string, opacity: number, role: 'fill' | 'stroke' | 'text', sample: string) {
-    let entry = colorMap.get(hex)
+  function addColor(hex: string, opacity: number, role: 'fill' | 'stroke' | 'text', sample: string, context: string) {
+    // Identity includes the opacity bucket, so the same hue used at different
+    // opacities (e.g. #060606 at 90% / 60%) becomes distinct tokens.
+    const key = `${hex}|${Math.round(opacity * 100)}`
+    let entry = colorMap.get(key)
     if (!entry) {
-      entry = { id: `c${colorSeq++}`, hex, opacity, usage: { fill: 0, stroke: 0, text: 0 }, samples: [], pages: [] }
-      colorMap.set(hex, entry)
+      entry = { id: `c${colorSeq++}`, hex, opacity, usage: { fill: 0, stroke: 0, text: 0 }, samples: [], contexts: [], pages: [] }
+      colorMap.set(key, entry)
     }
     entry.usage[role]++
     pushUnique(entry.samples, sample)
+    if (context) pushUnique(entry.contexts!, context)
     pushUnique(entry.pages!, activePage, 12)
   }
 
-  // Pulls every concrete color out of a paint list: solid fills *and* each stop
-  // of any gradient (so colors that only appear inside Linear/Radial/Angular/
-  // Diamond gradients are captured too — they were previously dropped).
-  function collectPaints(paints: readonly Paint[], role: 'fill' | 'stroke' | 'text', sample: string) {
+  // Only SOLID paints contribute palette colors. Gradient stops are deliberately
+  // ignored: their in-between hues and near-transparent stops polluted the
+  // palette and inflated usage counts — every stop counted as another `fill`,
+  // which skewed brand detection (brand = the most-used chromatic). Figma also
+  // has no gradient variable type, so there is nothing to bind them to anyway.
+  function collectPaints(paints: readonly Paint[], role: 'fill' | 'stroke' | 'text', sample: string, context: string) {
     for (const paint of paints) {
       if (paint.visible === false) continue
-      const layerOp = paint.opacity ?? 1
       if (paint.type === 'SOLID') {
-        addColor(rgbToHex(paint.color), layerOp, role, sample)
-      } else if (
-        paint.type === 'GRADIENT_LINEAR' ||
-        paint.type === 'GRADIENT_RADIAL' ||
-        paint.type === 'GRADIENT_ANGULAR' ||
-        paint.type === 'GRADIENT_DIAMOND'
-      ) {
-        for (const stop of paint.gradientStops) {
-          // gradientStops carry RGBA; fold the stop's alpha into the layer opacity.
-          addColor(rgbToHex(stop.color), layerOp * (stop.color.a ?? 1), role, sample)
-        }
+        addColor(rgbToHex(paint.color), paint.opacity ?? 1, role, sample, context)
       }
     }
   }
 
   // Shadow/effect colors are real palette colors too (e.g. tinted shadows).
-  function collectEffects(effects: readonly Effect[], sample: string) {
+  function collectEffects(effects: readonly Effect[], sample: string, context: string) {
     for (const ef of effects) {
       if ((ef.type === 'DROP_SHADOW' || ef.type === 'INNER_SHADOW') && ef.visible !== false) {
-        addColor(rgbToHex(ef.color), ef.color.a ?? 1, 'fill', sample)
+        addColor(rgbToHex(ef.color), ef.color.a ?? 1, 'fill', sample, context)
       }
     }
   }
 
   function processNodes(nodes: SceneNode[]) {
     for (const node of nodes) {
+      const context = nodeContext(node)
       if (node.type !== 'TEXT' && 'fills' in node && Array.isArray(node.fills)) {
-        collectPaints(node.fills, 'fill', node.name)
+        collectPaints(node.fills, 'fill', node.name, context)
       }
       if ('strokes' in node && Array.isArray(node.strokes)) {
-        collectPaints(node.strokes, 'stroke', node.name)
+        collectPaints(node.strokes, 'stroke', node.name, context)
       }
       if ('effects' in node && Array.isArray(node.effects)) {
-        collectEffects(node.effects, node.name)
+        collectEffects(node.effects, node.name, context)
       }
 
       if (node.type === 'TEXT') {
@@ -120,7 +130,7 @@ export async function extractInventory(scope: ScanScope = 'page'): Promise<Inven
         ])
         for (const seg of segments) {
           if (Array.isArray(seg.fills)) {
-            collectPaints(seg.fills, 'text', node.name)
+            collectPaints(seg.fills, 'text', node.name, context)
           }
 
           const roundedSize = Math.round(seg.fontSize * 100) / 100
@@ -147,12 +157,14 @@ export async function extractInventory(scope: ScanScope = 'page'): Promise<Inven
               textDecoration: String(seg.textDecoration),
               usage: 0,
               samples: [],
+              contexts: [],
               pages: [],
             }
             typeMap.set(key, token)
           }
           token.usage++
           pushUnique(token.samples, node.name)
+          if (context) pushUnique(token.contexts!, context)
           pushUnique(token.pages!, activePage, 12)
         }
       }

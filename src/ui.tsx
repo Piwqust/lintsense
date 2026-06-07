@@ -10,12 +10,14 @@ import { contrastRatio } from './core/color'
 import { estimateResult } from './core/estimate'
 import { toDTCG } from './core/export'
 import { buildHeuristicSystem } from './core/heuristic'
+import { applyMergeSuggestions } from './core/merge'
 import { annotatePages } from './core/pages'
 import { buildPrompt, parseSystem } from './core/prompt'
+import { reconcileText } from './core/reconcile'
 import { groupByHue, groupPrimitives } from './core/ramp'
 import { validateSystem } from './core/validate'
 import type { PluginToUI, UIToPlugin } from './shared/messages'
-import type { ApplyResult, DesignSystem, Inventory, MergeGroup, PluginSettings, ScanScope } from './shared/types'
+import type { ApplyResult, DesignSystem, Inventory, MergeGroup, MergeSuggestion, PluginSettings, ScanScope } from './shared/types'
 import {
   CheckIcon,
   ContrastBadge,
@@ -98,6 +100,26 @@ function redactSettings(s: PluginSettings): Partial<PluginSettings> {
   return copy
 }
 
+/** A name-keyed rename overlay applied on top of the merged system. Keyed by the
+ *  item's canonical (post-merge) name so it survives merge-suggestion toggling. */
+type RenameMaps = { prim: Record<string, string>; sem: Record<string, string>; text: Record<string, string> }
+
+/** Repoint semantic roles to a chosen primitive (canonical name). Applied before
+ *  renames so a later primitive rename still cascades into the new alias. */
+function applyAliases(s: DesignSystem, aliases: Record<string, string>): DesignSystem {
+  return { ...s, semanticColors: s.semanticColors.map((c) => (aliases[c.name] ? { ...c, alias: aliases[c.name] } : c)) }
+}
+
+function applyRenames(s: DesignSystem, r: RenameMaps): DesignSystem {
+  const pm = (n: string) => r.prim[n] ?? n // primitive renames cascade into aliases
+  return {
+    ...s,
+    colorPrimitives: s.colorPrimitives.map((p) => ({ ...p, name: pm(p.name) })),
+    semanticColors: s.semanticColors.map((c) => ({ ...c, name: r.sem[c.name] ?? c.name, alias: pm(c.alias) })),
+    textTokens: s.textTokens.map((tk) => ({ ...tk, name: r.text[tk.name] ?? tk.name })),
+  }
+}
+
 function App() {
   const [showSettings, setShowSettings] = useState(false)
   const [stage, setStage] = useState<Stage>('scan')
@@ -113,6 +135,14 @@ function App() {
   const [groups, setGroups] = useState<MergeGroup[]>([])
   const [accepted, setAccepted] = useState<Record<string, boolean>>({})
   const [system, setSystem] = useState<DesignSystem | null>(null)
+  // Curation state for the generated system: which merge suggestions are applied,
+  // and a name-keyed rename overlay applied AFTER merges (so toggling a merge
+  // re-derives cleanly and still-valid renames survive).
+  const [mergeAccepted, setMergeAccepted] = useState<Record<string, boolean>>({})
+  const [renames, setRenames] = useState<RenameMaps>({ prim: {}, sem: {}, text: {} })
+  // Per-role primitive override: lets the user repoint a semantic role (e.g. fix
+  // a wrong brand/primary) or swap two roles' colors. Keyed by canonical role name.
+  const [aliasOverrides, setAliasOverrides] = useState<Record<string, string>>({})
   const [result, setResult] = useState<ApplyResult | null>(null)
 
   function set<K extends keyof PluginSettings>(key: K, value: PluginSettings[K]) {
@@ -182,6 +212,25 @@ function App() {
 
   const acceptedGroups = useMemo(() => groups.filter((g) => accepted[g.id]), [groups, accepted])
 
+  // The system the user curates in Refine: base → apply accepted merge
+  // suggestions → repoint/swap role aliases → apply the rename overlay.
+  // `displaySystem` (canonical names, overridden aliases) drives the Refine rows;
+  // `finalSystem` (also renamed) is what Apply/export use.
+  const mergedSystem = useMemo(
+    () => (system ? applyMergeSuggestions(system, new Set(Object.keys(mergeAccepted).filter((id) => mergeAccepted[id]))) : null),
+    [system, mergeAccepted],
+  )
+  const displaySystem = useMemo(() => (mergedSystem ? applyAliases(mergedSystem, aliasOverrides) : null), [mergedSystem, aliasOverrides])
+  const finalSystem = useMemo(() => (displaySystem ? applyRenames(displaySystem, renames) : null), [displaySystem, renames])
+
+  // Repoint one role; swap two roles' colors (current alias = override or merged).
+  const onRepoint = (role: string, primitive: string) => setAliasOverrides((a) => ({ ...a, [role]: primitive }))
+  const onSwap = (roleA: string, roleB: string) =>
+    setAliasOverrides((a) => {
+      const aliasOf = (r: string) => a[r] ?? mergedSystem?.semanticColors.find((s) => s.name === r)?.alias ?? ''
+      return { ...a, [roleA]: aliasOf(roleB), [roleB]: aliasOf(roleA) }
+    })
+
   function scan() {
     setBusy(true)
     setError(null)
@@ -193,18 +242,28 @@ function App() {
     finalize(buildHeuristicSystem(inventory, acceptedGroups))
   }
   function finalize(s: DesignSystem) {
-    const scoped = settings.semantic ? s : { ...s, semanticColors: [] }
+    // The AI prompt omits line-height/letter-spacing/case/decoration to save
+    // tokens; reconcile fills them back from each token's source nodes. This is
+    // a no-op for the heuristic path (it already set the same values).
+    const reconciled = inventory ? reconcileText(s, inventory) : s
+    const scoped = settings.semantic ? reconciled : { ...reconciled, semanticColors: [] }
     // Tag each token with the pages it came from (written to variable/style
     // descriptions on apply) so the system carries a page-by-page breakdown.
-    setSystem(inventory ? annotatePages(scoped, inventory) : scoped)
+    const annotated = inventory ? annotatePages(scoped, inventory) : scoped
+    setSystem(annotated)
+    // Recommended suggestions start ON, optional OFF; reset any prior renames.
+    const sugg = annotated.suggestedMerges ?? []
+    setMergeAccepted(Object.fromEntries(sugg.map((m) => [m.id, m.tier === 'recommended'])))
+    setRenames({ prim: {}, sem: {}, text: {} })
+    setAliasOverrides({})
     setStage('refine')
   }
   function apply() {
-    if (!system) return
+    if (!finalSystem) return
     setBusy(true)
     post({
       type: 'apply',
-      system,
+      system: finalSystem,
       options: {
         hidePrimitives: settings.hidePrimitives,
         rebindLayers: settings.rebindLayers,
@@ -219,6 +278,9 @@ function App() {
     setInventory(null)
     setGroups([])
     setSystem(null)
+    setMergeAccepted({})
+    setRenames({ prim: {}, sem: {}, text: {} })
+    setAliasOverrides({})
     setResult(null)
     setError(null)
     post({ type: 'get-selection-count' })
@@ -297,10 +359,28 @@ function App() {
                 onParsed={finalize}
               />
             )}
-            {stage === 'refine' && system && (
-              <Refine t={t} system={system} settings={settings} set={set} onChange={setSystem} busy={busy} onBack={() => setStage('review')} onApply={apply} />
+            {stage === 'refine' && system && displaySystem && finalSystem && (
+              <Refine
+                t={t}
+                base={system}
+                system={displaySystem}
+                finalSystem={finalSystem}
+                settings={settings}
+                set={set}
+                renames={renames}
+                onRename={(scope, key, value) => setRenames((r) => ({ ...r, [scope]: { ...r[scope], [key]: value } }))}
+                onRepoint={onRepoint}
+                onSwap={onSwap}
+                suggestions={system.suggestedMerges ?? []}
+                accepted={mergeAccepted}
+                onToggleMerge={(id) => setMergeAccepted((a) => ({ ...a, [id]: !a[id] }))}
+                onToggleAllMerges={(v) => setMergeAccepted(Object.fromEntries((system.suggestedMerges ?? []).map((m) => [m.id, v])))}
+                busy={busy}
+                onBack={() => setStage('review')}
+                onApply={apply}
+              />
             )}
-            {stage === 'done' && result && <Done t={t} result={result} system={system} devMode={settings.devMode} onReset={reset} />}
+            {stage === 'done' && result && <Done t={t} result={result} system={finalSystem} devMode={settings.devMode} onReset={reset} />}
           </div>
         </>
       )}
@@ -813,38 +893,145 @@ function Generate(props: {
   )
 }
 
+// --- merge suggestions (curated in Refine) ----------------------------------
+
+/** Tiered panel of the AI/heuristic same-purpose merge suggestions. Recommended
+ *  ones default on, optional off; each is reversible (untoggling re-derives). */
+function SuggestionPanel(props: {
+  t: Translator
+  base: DesignSystem
+  suggestions: MergeSuggestion[]
+  accepted: Record<string, boolean>
+  onToggle: (id: string) => void
+  onToggleAll: (v: boolean) => void
+}) {
+  const { t, base, suggestions, accepted, onToggle, onToggleAll } = props
+  if (!suggestions.length) return null
+  const recommended = suggestions.filter((s) => s.tier === 'recommended')
+  const optional = suggestions.filter((s) => s.tier !== 'recommended')
+  const onCount = suggestions.filter((s) => accepted[s.id]).length
+  return (
+    <div style={{ marginBottom: 12 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <Section>
+          {t('mergeSuggestions')} · {onCount}/{suggestions.length}
+        </Section>
+        <div style={{ display: 'flex', gap: 6, marginTop: 12 }}>
+          <button className="btn-ghost" style={{ padding: '2px 6px', fontSize: 11 }} onClick={() => onToggleAll(true)}>
+            {t('acceptAll')}
+          </button>
+          <button className="btn-ghost" style={{ padding: '2px 6px', fontSize: 11 }} onClick={() => onToggleAll(false)}>
+            {t('acceptNone')}
+          </button>
+        </div>
+      </div>
+      {recommended.length > 0 && <div className="role-cat">{t('tierRecommended')}</div>}
+      {recommended.map((s) => (
+        <SuggestionCard key={s.id} base={base} s={s} on={!!accepted[s.id]} onToggle={() => onToggle(s.id)} />
+      ))}
+      {optional.length > 0 && <div className="role-cat">{t('tierOptional')}</div>}
+      {optional.map((s) => (
+        <SuggestionCard key={s.id} base={base} s={s} on={!!accepted[s.id]} onToggle={() => onToggle(s.id)} />
+      ))}
+    </div>
+  )
+}
+
+function SuggestionCard({ base, s, on, onToggle }: { base: DesignSystem; s: MergeSuggestion; on: boolean; onToggle: () => void }) {
+  // Visuals come from the BASE system: an accepted suggestion removes its `from`
+  // items from the merged system, so we'd lose the before→after picture otherwise.
+  const colorVal = (name: string) => base.colorPrimitives.find((p) => p.name === name)?.value
+  const sizeOf = (name: string) => base.textTokens.find((tk) => tk.name === name)?.fontSize
+  const sizeChip = (name: string) => {
+    const px = sizeOf(name)
+    return px != null ? `${Math.round(px)}px` : name
+  }
+  const survivor =
+    s.kind === 'color' ? (
+      <span className="dot" style={{ background: colorVal(s.into) }} title={s.into} />
+    ) : s.kind === 'size' ? (
+      <span className="chip">{sizeChip(s.into)}</span>
+    ) : (
+      <span className="chip">{s.into}</span>
+    )
+  return (
+    <div className={`merge-card ${on ? 'on' : 'off'}`}>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div className="merge-vis">
+          <span className="merge-before">
+            {s.from.map((name) =>
+              s.kind === 'color' ? (
+                <span key={name} className="dot" style={{ background: colorVal(name) }} title={name} />
+              ) : (
+                <span key={name} className="chip">
+                  {s.kind === 'size' ? sizeChip(name) : name}
+                </span>
+              ),
+            )}
+          </span>
+          <span className="merge-arrow">→</span>
+          {survivor}
+        </div>
+        <div className="merge-reason">{s.rationale || s.into}</div>
+      </div>
+      <span className="merge-toggle">
+        <Toggle checked={on} onChange={onToggle} label="merge" />
+      </span>
+    </div>
+  )
+}
+
 // --- 4. Refine --------------------------------------------------------------
 
 type RefineTab = 'semantic' | 'colors' | 'type'
 
 function Refine(props: {
   t: Translator
-  system: DesignSystem
+  base: DesignSystem // pre-merge system — used for suggestion-card visuals
+  system: DesignSystem // merged (canonical) — used to render token rows
+  finalSystem: DesignSystem // merged + renamed — used to validate/export/apply
   settings: PluginSettings
   set: <K extends keyof PluginSettings>(k: K, v: PluginSettings[K]) => void
-  onChange: (s: DesignSystem) => void
+  renames: RenameMaps
+  onRename: (scope: keyof RenameMaps, key: string, value: string) => void
+  onRepoint: (role: string, primitive: string) => void
+  onSwap: (roleA: string, roleB: string) => void
+  suggestions: MergeSuggestion[]
+  accepted: Record<string, boolean>
+  onToggleMerge: (id: string) => void
+  onToggleAllMerges: (v: boolean) => void
   busy: boolean
   onBack: () => void
   onApply: () => void
 }) {
-  const { t, system, settings, set, onChange, busy, onBack, onApply } = props
+  const { t, base, system, finalSystem, settings, set, renames, onRename, onRepoint, onSwap, suggestions, accepted, onToggleMerge, onToggleAllMerges, busy, onBack, onApply } = props
   const [tab, setTab] = useState<RefineTab>(system.semanticColors.length ? 'semantic' : 'colors')
+  // Swap arming: first ⇄ click selects a source role, second swaps the two colors.
+  const [swapArm, setSwapArm] = useState<string | null>(null)
+  // Primitive options for the repoint dropdowns (canonical value, renamed label).
+  const primOptions = useMemo(
+    () => system.colorPrimitives.map((p) => ({ value: p.name, label: renames.prim[p.name] ?? p.name })),
+    [system.colorPrimitives, renames.prim],
+  )
+  const tapSwap = (role: string) => {
+    if (swapArm === null) setSwapArm(role)
+    else if (swapArm === role) setSwapArm(null)
+    else {
+      onSwap(swapArm, role)
+      setSwapArm(null)
+    }
+  }
   const valueOf = (name: string) => system.colorPrimitives.find((p) => p.name === name)?.value ?? '#000000'
   const primGroups = useMemo(() => groupPrimitives(system.colorPrimitives), [system.colorPrimitives])
-  const issues = useMemo(() => validateSystem(system), [system])
+  // Validate the FINAL (merged + renamed) names — that's what Apply will write.
+  const issues = useMemo(() => validateSystem(finalSystem), [finalSystem])
   const issueFor = (scope: 'primitive' | 'semantic' | 'text', index: number) => issues.some((i) => i.scope === scope && i.index === index)
 
-  const renamePrimitive = (name0: string, name: string) => {
-    onChange({
-      ...system,
-      colorPrimitives: system.colorPrimitives.map((tkn) => (tkn.name === name0 ? { ...tkn, name } : tkn)),
-      semanticColors: system.semanticColors.map((s) => (s.alias === name0 ? { ...s, alias: name } : s)),
-    })
-  }
-  const renameSemantic = (i: number, name: string) =>
-    onChange({ ...system, semanticColors: system.semanticColors.map((s, k) => (k === i ? { ...s, name } : s)) })
-  const renameText = (i: number, name: string) =>
-    onChange({ ...system, textTokens: system.textTokens.map((tkn, k) => (k === i ? { ...tkn, name } : tkn)) })
+  // Each row is keyed by its canonical (post-merge) name and shows the rename
+  // override; editing updates the overlay so a later merge toggle re-derives clean.
+  const primName = (canonical: string) => renames.prim[canonical] ?? canonical
+  const semName = (canonical: string) => renames.sem[canonical] ?? canonical
+  const textName = (canonical: string) => renames.text[canonical] ?? canonical
 
   // Background for contrast checks: prefer a canvas/background semantic, else white.
   const bg = useMemo(() => {
@@ -882,6 +1069,14 @@ function Refine(props: {
             <div className="sub">{t('collSemanticSub', { c: system.semanticColors.length, t: system.textTokens.length })}</div>
           </div>
         </div>
+        <SuggestionPanel
+          t={t}
+          base={base}
+          suggestions={suggestions}
+          accepted={accepted}
+          onToggle={onToggleMerge}
+          onToggleAll={onToggleAllMerges}
+        />
         <div className="row" style={{ marginBottom: 2 }}>
           <span className="row-label">{t('hidePrimitivesLabel')}</span>
           <Toggle checked={settings.hidePrimitives} onChange={(v) => set('hidePrimitives', v)} label={t('hidePrimitivesLabel')} />
@@ -925,12 +1120,22 @@ function Refine(props: {
                       <span className="dot" style={{ background: valueOf(s.alias) }} />
                       <input
                         className={`name-input${issueFor('semantic', i) ? ' bad' : ''}`}
-                        value={s.name}
+                        value={semName(s.name)}
                         aria-label={t('semantic')}
-                        onChange={(e) => renameSemantic(i, e.target.value)}
+                        onChange={(e) => onRename('sem', s.name, e.target.value)}
                       />
                       {isText && <ContrastBadge ratio={ratio} />}
-                      <span className="chip alias">{s.alias}</span>
+                      <Select options={primOptions} value={s.alias} onChange={(v) => onRepoint(s.name, v)} />
+                      <button
+                        type="button"
+                        className="step-btn"
+                        aria-label={t('swapRole')}
+                        title={t('swapRole')}
+                        style={swapArm === s.name ? { outline: '1px solid var(--accent)', color: 'var(--accent)' } : undefined}
+                        onClick={() => tapSwap(s.name)}
+                      >
+                        ⇄
+                      </button>
                     </div>
                   )
                 })}
@@ -954,9 +1159,9 @@ function Refine(props: {
                     <span className="dot" style={{ background: p.value }} />
                     <input
                       className={`name-input${issueFor('primitive', system.colorPrimitives.indexOf(p)) ? ' bad' : ''}`}
-                      value={p.name}
+                      value={primName(p.name)}
                       aria-label={t('primitives')}
-                      onChange={(e) => renamePrimitive(p.name, e.target.value)}
+                      onChange={(e) => onRename('prim', p.name, e.target.value)}
                     />
                     <span className="hint" style={{ margin: 0 }}>
                       {p.value}
@@ -989,9 +1194,9 @@ function Refine(props: {
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingBottom: 6 }}>
                   <input
                     className={`name-input${issueFor('text', i) ? ' bad' : ''}`}
-                    value={tkn.name}
+                    value={textName(tkn.name)}
                     aria-label={t('type')}
-                    onChange={(e) => renameText(i, e.target.value)}
+                    onChange={(e) => onRename('text', tkn.name, e.target.value)}
                   />
                   <span className="badge">{tkn.fontStyle}</span>
                 </div>
@@ -1004,7 +1209,7 @@ function Refine(props: {
         <button className="btn-ghost" onClick={onBack} aria-label={t('back')}>
           ←
         </button>
-        <button className="btn" onClick={() => copyText(toDTCG(system))}>
+        <button className="btn" onClick={() => copyText(toDTCG(finalSystem))}>
           {t('exportDtcg')}
         </button>
         <button className="btn-primary" disabled={busy || issues.length > 0} onClick={onApply} title={issues.length > 0 ? t('fixIssues', { n: issues.length }) : undefined}>

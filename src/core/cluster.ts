@@ -47,7 +47,10 @@ export async function clusterColors(inventory: Inventory, threshold = DEFAULT_DE
     for (let j = i + 1; j < colors.length; j++) {
       const d = deltaE2000(colors[i].hex, colors[j].hex)
       distance[i][j] = d
-      if (d < threshold) uf.union(i, j)
+      // Only merge colors at the same opacity bucket, so opacity variants of one
+      // hue stay distinct tokens (their ΔE on the opaque hex is 0).
+      const sameAlpha = Math.round(colors[i].opacity * 100) === Math.round(colors[j].opacity * 100)
+      if (d < threshold && sameAlpha) uf.union(i, j)
       
       ops++
       if (ops > 1000) {
