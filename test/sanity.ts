@@ -103,6 +103,21 @@ const inv: Inventory = {
   check('weight + italic surface as name modifiers', sys3.textTokens.some((t) => /-bold$/.test(t.name)) && sys3.textTokens.some((t) => /italic/.test(t.name)))
   check('regular upright stays unmodified', sys3.textTokens.some((t) => !/-(bold|italic|medium|semibold|black)/.test(t.name)))
 
+  // case + decoration: underline/strikethrough and case variants must stay distinct
+  const invDec: Inventory = {
+    meta: { pageName: 'Decoration', nodesScanned: 3, scope: 'page' },
+    colors: [],
+    type: [
+      { id: 'p', fontFamily: 'Inter', fontStyle: 'Regular', fontSize: 16, lineHeight: lh, letterSpacing: ls, textCase: 'ORIGINAL', textDecoration: 'NONE', usage: 20, samples: [] },
+      { id: 'u', fontFamily: 'Inter', fontStyle: 'Regular', fontSize: 16, lineHeight: lh, letterSpacing: ls, textCase: 'ORIGINAL', textDecoration: 'UNDERLINE', usage: 6, samples: [] },
+      { id: 'c', fontFamily: 'Inter', fontStyle: 'Regular', fontSize: 16, lineHeight: lh, letterSpacing: ls, textCase: 'UPPER', textDecoration: 'NONE', usage: 4, samples: [] },
+    ],
+  }
+  const gDec = await clusterAll(invDec)
+  check('clusterType keeps decoration/case variants distinct', !gDec.some((g) => g.kind === 'type'))
+  const sysDec = buildHeuristicSystem(invDec, gDec)
+  check('decoration/case variants yield separate tokens', sysDec.textTokens.length === 3)
+
   // --- color name collisions: nudge to an adjacent scale step, never "-2" ---
   const invCollide: Inventory = {
     meta: { pageName: 'Collide', nodesScanned: 2, scope: 'page' },
@@ -128,6 +143,17 @@ const inv: Inventory = {
   check('rejects alias to undefined primitive', !badAlias.ok)
   const badKey = parseSystem('{"colorPrimitives":[],"semanticColors":[],"fontFamilies":[],"fontWeights":[],"fontSizes":[],"textTokens":[{"name":"body/md","familyKey":"sans","weightKey":"regular","sizeKey":"md"}]}')
   check('rejects text token with undefined axis keys', !badKey.ok)
+  // parser-hardening: missing/invalid names + DTCG-unsafe keys must be rejected
+  const noSemName = parseSystem('{"colorPrimitives":[{"name":"blue/500","value":"#2d6cdf"}],"semanticColors":[{"alias":"blue/500"}],"fontFamilies":[],"fontWeights":[],"fontSizes":[],"textTokens":[]}')
+  check('rejects semantic color with no name', !noSemName.ok)
+  const noAlias = parseSystem('{"colorPrimitives":[{"name":"blue/500","value":"#2d6cdf"}],"semanticColors":[{"name":"brand/primary"}],"fontFamilies":[],"fontWeights":[],"fontSizes":[],"textTokens":[]}')
+  check('rejects semantic color with no alias', !noAlias.ok)
+  const badName = parseSystem('{"colorPrimitives":[{"name":"My Color","value":"#2d6cdf"}],"semanticColors":[],"fontFamilies":[],"fontWeights":[],"fontSizes":[],"textTokens":[]}')
+  check('rejects primitive name with spaces/uppercase', !badName.ok)
+  const badFontKey = parseSystem('{"colorPrimitives":[],"semanticColors":[],"fontFamilies":[{"key":"Sans Serif","value":"Inter"}],"fontWeights":[{"key":"regular","value":"Regular"}],"fontSizes":[{"key":"md","value":16}],"textTokens":[{"name":"body/md","familyKey":"Sans Serif","weightKey":"regular","sizeKey":"md"}]}')
+  check('rejects DTCG-unsafe font key', !badFontKey.ok)
+  const missingFonts = parseSystem('{"colorPrimitives":[],"semanticColors":[],"textTokens":[{"name":"body/md","familyKey":"sans","weightKey":"regular","sizeKey":"md"}]}')
+  check('rejects text tokens with no font arrays', !missingFonts.ok)
 
   // --- DTCG export ---
   const dtcg = toDTCG(system)
@@ -247,6 +273,23 @@ const inv: Inventory = {
   }
 
   check('heuristic attaches a suggestedMerges array', Array.isArray(system.suggestedMerges))
+
+  // merge.ts foldTextTokens must refuse to fold across case/decoration even when a
+  // suggestion names them (defense-in-depth, like the cross-font guard).
+  const decMergeBase = {
+    colorPrimitives: [],
+    semanticColors: [],
+    fontFamilies: [{ key: 'sans', value: 'Inter' }],
+    fontWeights: [{ key: 'regular', value: 'Regular' }],
+    fontSizes: [{ key: 'sm', value: 15 }, { key: 'md', value: 16 }],
+    textTokens: [
+      { name: 'body/md', fromIds: ['t1'], familyKey: 'sans', weightKey: 'regular', sizeKey: 'md', fontFamily: 'Inter', fontStyle: 'Regular', fontSize: 16, lineHeight: { unit: 'AUTO' as const }, letterSpacing: { unit: 'PERCENT' as const, value: 0 }, textCase: 'ORIGINAL', textDecoration: 'NONE' },
+      { name: 'body/sm-underline', fromIds: ['t2'], familyKey: 'sans', weightKey: 'regular', sizeKey: 'sm', fontFamily: 'Inter', fontStyle: 'Regular', fontSize: 15, lineHeight: { unit: 'AUTO' as const }, letterSpacing: { unit: 'PERCENT' as const, value: 0 }, textCase: 'ORIGINAL', textDecoration: 'UNDERLINE' },
+    ],
+    suggestedMerges: [{ id: 's0', kind: 'size' as const, from: ['body/sm-underline'], into: 'body/md', rationale: 'x', tier: 'optional' as const }],
+  }
+  const decMerged = applyMergeSuggestions(decMergeBase, new Set(['s0']))
+  check('foldTextTokens refuses cross-decoration fold', decMerged.textTokens.length === 2)
 
   // --- A. context-based naming --------------------------------------------------
   check('roleFromContext: input/field → body', roleFromContext(['TextField']) === 'body')

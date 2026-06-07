@@ -7,7 +7,7 @@ import type { ApplyOptions, ApplyResult, DesignSystem, Inventory, PluginSettings
 export type UIToPlugin =
   | { type: 'scan'; scope?: ScanScope }
   | { type: 'apply'; system: DesignSystem; options?: ApplyOptions }
-  | { type: 'preview'; system: DesignSystem; options?: ApplyOptions }
+  | { type: 'preview'; system: DesignSystem; options?: ApplyOptions; nonce?: number }
   | { type: 'load-settings' }
   | { type: 'save-settings'; settings: PluginSettings }
   | { type: 'get-selection-count' }
@@ -19,7 +19,8 @@ export type UIToPlugin =
 export type PluginToUI =
   | { type: 'inventory'; inventory: Inventory }
   | { type: 'apply-result'; result: ApplyResult }
-  | { type: 'preview-result'; result: PreviewResult }
+  | { type: 'preview-result'; result: PreviewResult; nonce?: number }
+  | { type: 'scan-progress'; done: number; total: number }
   | { type: 'settings'; settings: PluginSettings | null }
   | { type: 'selection-count'; count: number }
   | { type: 'error'; message: string }

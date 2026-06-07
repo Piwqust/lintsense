@@ -245,6 +245,19 @@ export interface RampMember {
   step: number
 }
 
+/** Legible ink (+ matching shadow) for a step number painted over a swatch —
+ *  dark text on light swatches, light text on dark ones. */
+function swatchInk(hex: string): { color: string; textShadow: string } {
+  const c = hex.replace('#', '')
+  const r = parseInt(c.slice(0, 2), 16)
+  const g = parseInt(c.slice(2, 4), 16)
+  const b = parseInt(c.slice(4, 6), 16)
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255
+  return lum > 0.6
+    ? { color: 'rgba(0,0,0,0.82)', textShadow: '0 1px 1px rgba(255,255,255,0.5)' }
+    : { color: 'rgba(255,255,255,0.95)', textShadow: '0 1px 1px rgba(0,0,0,0.6)' }
+}
+
 /** A single hue family rendered as a horizontal swatch strip with step numbers. */
 export function Ramp({
   family,
@@ -264,17 +277,36 @@ export function Ramp({
         <span className="ramp-count">{members.length}</span>
       </div>
       <div className="ramp-strip">
-        {members.map((m) => (
-          <div
-            key={m.id}
-            className={`ramp-step${onPick ? ' click' : ''}${selectedId === m.id ? ' sel' : ''}`}
-            style={{ background: m.hex }}
-            title={`${family}/${m.step} · ${m.hex}`}
-            onClick={onPick ? () => onPick(m.id) : undefined}
-          >
-            <span className="sw-num">{m.step}</span>
-          </div>
-        ))}
+        {members.map((m) =>
+          onPick ? (
+            // A real <button> so swatches are keyboard-reachable and announced.
+            <button
+              key={m.id}
+              type="button"
+              className={`ramp-step click${selectedId === m.id ? ' sel' : ''}`}
+              style={{ background: m.hex }}
+              title={`${family}/${m.step} · ${m.hex}`}
+              aria-label={`${family}/${m.step} ${m.hex}`}
+              aria-pressed={selectedId === m.id}
+              onClick={() => onPick(m.id)}
+            >
+              <span className="sw-num" aria-hidden="true" style={swatchInk(m.hex)}>
+                {m.step}
+              </span>
+            </button>
+          ) : (
+            <div
+              key={m.id}
+              className={`ramp-step${selectedId === m.id ? ' sel' : ''}`}
+              style={{ background: m.hex }}
+              title={`${family}/${m.step} · ${m.hex}`}
+            >
+              <span className="sw-num" style={swatchInk(m.hex)}>
+                {m.step}
+              </span>
+            </div>
+          ),
+        )}
       </div>
     </div>
   )
@@ -315,9 +347,10 @@ export function Specimen({
                   ? 700
                   : 400
   return (
-    <div className="specimen">
+    <div className="specimen" role="img" aria-label={`${fontFamily} ${fontStyle}, ${Math.round(fontSize)}px`}>
       <span
         className="specimen-text"
+        aria-hidden="true"
         style={{
           fontFamily: `${JSON.stringify(fontFamily)}, Inter, sans-serif`,
           fontSize: previewSize,
@@ -327,17 +360,20 @@ export function Specimen({
       >
         {sample}
       </span>
-      <span className="specimen-meta">{meta}</span>
+      <span className="specimen-meta" aria-hidden="true">
+        {meta}
+      </span>
     </div>
   )
 }
 
-/** WCAG AA contrast badge for a foreground/background pair. */
-export function ContrastBadge({ ratio, large = false }: { ratio: number; large?: boolean }) {
+/** WCAG AA contrast badge for a foreground/background pair. `title` lets the
+ *  caller pass a localized tooltip; falls back to an English default. */
+export function ContrastBadge({ ratio, large = false, title }: { ratio: number; large?: boolean; title?: string }) {
   const threshold = large ? 3 : 4.5
   const pass = ratio >= threshold
   return (
-    <span className={`contrast ${pass ? 'pass' : 'fail'}`} title={`Contrast ${ratio.toFixed(2)}:1 (AA ${large ? 'large' : 'text'} needs ${threshold}:1)`}>
+    <span className={`contrast ${pass ? 'pass' : 'fail'}`} title={title ?? `Contrast ${ratio.toFixed(2)}:1 (AA ${large ? 'large' : 'text'} needs ${threshold}:1)`}>
       {pass ? 'AA' : '!'} {ratio.toFixed(1)}
     </span>
   )

@@ -52,13 +52,23 @@ select `manifest.json`. Run **LintSense** from **Plugins → Development**.
 ## Develop
 
 ```bash
-npm run watch       # rebuild on change
+npm run watch       # rebuild on change (inline sourcemaps; production builds minify)
 npm run typecheck   # tsc --noEmit
+npm run lint        # eslint (flat config) + react-hooks rules
+npm run format      # prettier --write
 npm test            # pure-logic checks (no Figma APIs)
 ```
 
 `build.mjs` bundles both contexts with esbuild and inlines the UI bundle into a single
-`dist/ui.html` (Figma's iframe can't load external scripts).
+`dist/ui.html` (Figma's iframe can't load external scripts). CI (`.github/workflows/ci.yml`)
+runs typecheck, lint, test, and build on every push/PR.
+
+## Publishing
+
+`manifest.json` uses the local development id `lintsense-dev-0001`. When you submit to the
+Figma Community, Figma assigns the real plugin id — update `manifest.json` (and bump
+`version` in `package.json`) at that point. The current build makes no network requests
+(`networkAccess: none`); adding an API/local AI backend later must declare its domains there.
 
 ## Architecture
 

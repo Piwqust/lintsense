@@ -74,7 +74,14 @@ export interface RawTextToken {
 }
 
 export interface Inventory {
-  meta: { pageName: string; nodesScanned: number; scope: string; pages?: string[] }
+  meta: {
+    pageName: string
+    nodesScanned: number
+    scope: string
+    pages?: string[]
+    /** Why the scan came back empty, so the UI can tailor the empty state. */
+    reason?: 'empty_selection' | 'empty_page' | 'empty_file'
+  }
   colors: RawColor[]
   type: RawTextToken[]
 }
@@ -229,5 +236,7 @@ export interface ApplyResult {
   /** Existing paint styles whose paints were bound to variables (so the layers
    *  keep their style and the style now resolves through a variable). */
   boundStyles: number
+  /** Remote (library) paint styles that couldn't be bound — they're read-only. */
+  skippedRemoteStyles: number
   errors: string[]
 }

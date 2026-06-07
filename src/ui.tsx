@@ -152,6 +152,13 @@ function App() {
   const [result, setResult] = useState<ApplyResult | null>(null)
   // Read-only dry run shown in Refine's Apply zone (null = pending/unavailable).
   const [preview, setPreview] = useState<PreviewResult | null>(null)
+  // Live scan progress (done/total nodes) for large pages; cleared between runs.
+  const [scanProgress, setScanProgress] = useState<{ done: number; total: number } | null>(null)
+  // `semantic` is snapshotted at scan time, so toggling the setting mid-flow can't
+  // silently strip the semantic layer from a system that's already being built.
+  const [semanticAtScan, setSemanticAtScan] = useState(DEFAULTS.semantic)
+  // Monotonic id so a preview-result from a superseded request is ignored.
+  const previewNonceRef = useRef(0)
 
   function set<K extends keyof PluginSettings>(key: K, value: PluginSettings[K]) {
     setSettings((s) => ({ ...s, [key]: value }))
@@ -175,6 +182,8 @@ function App() {
       if (!msg) return
       if (msg.type === 'inventory') {
         setBusy(false)
+        setScanProgress(null)
+        setPreview(null) // a prior run's preview must not leak into the new one
         setInventory(msg.inventory)
         setError(null)
         setStage('review')
@@ -186,14 +195,20 @@ function App() {
         setResult(msg.result)
         setStage('done')
       } else if (msg.type === 'settings') {
+        // Ignore a late/duplicate load that would clobber edits made meanwhile.
+        if (loadedRef.current) return
         if (msg.settings) setSettings({ ...DEFAULTS, ...msg.settings })
         loadedRef.current = true
       } else if (msg.type === 'selection-count') {
         setSelCount(msg.count)
+      } else if (msg.type === 'scan-progress') {
+        setScanProgress({ done: msg.done, total: msg.total })
       } else if (msg.type === 'preview-result') {
-        setPreview(msg.result)
+        // Drop a result that a newer preview request has already superseded.
+        if (msg.nonce === undefined || msg.nonce === previewNonceRef.current) setPreview(msg.result)
       } else if (msg.type === 'error') {
         setBusy(false)
+        setScanProgress(null)
         setError(msg.message)
       }
     }
@@ -233,6 +248,23 @@ function App() {
   const displaySystem = useMemo(() => (mergedSystem ? applyAliases(mergedSystem, aliasOverrides) : null), [mergedSystem, aliasOverrides])
   const finalSystem = useMemo(() => (displaySystem ? applyRenames(displaySystem, renames) : null), [displaySystem, renames])
 
+  // When a merge folds a primitive away, drop any role override that pointed at
+  // it — otherwise applyAliases would repoint the role to a name that no longer
+  // exists (the role would render black and Apply would skip it).
+  useEffect(() => {
+    if (!mergedSystem) return
+    const names = new Set(mergedSystem.colorPrimitives.map((p) => p.name))
+    setAliasOverrides((prev) => {
+      let changed = false
+      const next: Record<string, string> = {}
+      for (const [role, prim] of Object.entries(prev)) {
+        if (names.has(prim)) next[role] = prim
+        else changed = true
+      }
+      return changed ? next : prev
+    })
+  }, [mergedSystem])
+
   // Repoint one role; swap two roles' colors (current alias = override or merged).
   const onRepoint = (role: string, primitive: string) => setAliasOverrides((a) => ({ ...a, [role]: primitive }))
   const onSwap = (roleA: string, roleB: string) =>
@@ -247,9 +279,11 @@ function App() {
   useEffect(() => {
     if (stage !== 'refine' || !mergedSystem) return
     setPreview(null)
+    const nonce = ++previewNonceRef.current
     post({
       type: 'preview',
       system: mergedSystem,
+      nonce,
       options: {
         hidePrimitives: settings.hidePrimitives,
         rebindLayers: settings.rebindLayers,
@@ -264,6 +298,9 @@ function App() {
   function scan() {
     setBusy(true)
     setError(null)
+    setScanProgress(null)
+    setPreview(null)
+    setSemanticAtScan(settings.semantic) // snapshot so a later toggle can't strip semantics
     post({ type: 'scan', scope })
   }
   const keyHexes = useMemo<KeyColors>(() => {
@@ -283,7 +320,7 @@ function App() {
     // tokens; reconcile fills them back from each token's source nodes. This is
     // a no-op for the heuristic path (it already set the same values).
     const reconciled = inventory ? reconcileText(s, inventory) : s
-    const scoped = settings.semantic ? reconciled : { ...reconciled, semanticColors: [] }
+    const scoped = semanticAtScan ? reconciled : { ...reconciled, semanticColors: [] }
     // Tag each token with the pages it came from (written to variable/style
     // descriptions on apply) so the system carries a page-by-page breakdown.
     const annotated = inventory ? annotatePages(scoped, inventory) : scoped
@@ -322,6 +359,8 @@ function App() {
     setAliasOverrides({})
     setResult(null)
     setError(null)
+    setPreview(null)
+    setScanProgress(null)
     post({ type: 'get-selection-count' })
   }
 
@@ -337,7 +376,7 @@ function App() {
           {showSettings ? t('settings') : 'LintSense'}
         </div>
         <div style={{ display: 'flex', gap: 4 }}>
-          {!showSettings && stage !== 'scan' && (
+          {!showSettings && stage !== 'scan' && stage !== 'done' && (
             <button className="gear" title={t('rescan')} aria-label={t('rescan')} onClick={reset}>
               <RestartIcon />
             </button>
@@ -346,6 +385,7 @@ function App() {
             className={`gear${showSettings ? ' active' : ''}`}
             title={t('settings')}
             aria-label={t('settings')}
+            aria-pressed={showSettings}
             onClick={() => setShowSettings((v) => !v)}
           >
             <GearIcon />
@@ -372,7 +412,7 @@ function App() {
           <StepRail steps={railSteps} current={STAGE_INDEX[stage]} />
           <div className="stage-enter" key={stage} style={{ display: 'contents' }}>
             {stage === 'scan' && (
-              <Scan t={t} busy={busy} scope={scope} selCount={selCount} settings={settings} setScope={setScope} onScan={scan} />
+              <Scan t={t} busy={busy} scope={scope} selCount={selCount} settings={settings} setScope={setScope} onScan={scan} progress={scanProgress} />
             )}
             {stage === 'review' && inventory && (
               <Review
@@ -380,7 +420,7 @@ function App() {
                 inventory={inventory}
                 groups={groups}
                 accepted={accepted}
-                semantic={settings.semantic}
+                semantic={semanticAtScan}
                 onToggle={(id) => setAccepted((a) => ({ ...a, [id]: !a[id] }))}
                 onAcceptAll={(v) => setAccepted(Object.fromEntries(groups.map((g) => [g.id, v])))}
                 acceptedGroups={acceptedGroups}
@@ -400,6 +440,7 @@ function App() {
                 provider={settings.provider}
                 setProvider={(p) => set('provider', p)}
                 keyHexes={keyHexes}
+                customRules={settings.customRules}
                 onBack={() => setStage('review')}
                 onParsed={finalize}
               />
@@ -426,7 +467,9 @@ function App() {
                 onApply={apply}
               />
             )}
-            {stage === 'done' && result && <Done t={t} result={result} system={finalSystem} devMode={settings.devMode} onReset={reset} />}
+            {stage === 'done' && result && (
+              <Done t={t} result={result} system={finalSystem} devMode={settings.devMode} onReset={reset} onBack={() => setStage('refine')} />
+            )}
           </div>
         </>
       )}
@@ -475,16 +518,6 @@ function SettingsSheet(props: {
       <div className="body">
         <Section>{t('secGeneration')}</Section>
         <div className="card">
-          <Row label={t('colorScale')}>
-            <Select
-              value={settings.scale}
-              onChange={(v) => set('scale', v)}
-              options={[
-                { label: t('scaleTailwind'), value: 'tailwind' },
-                { label: t('scaleRadix'), value: 'radix' },
-              ]}
-            />
-          </Row>
           <Row label={t('semanticTokens')}>
             <Toggle checked={settings.semantic} onChange={(v) => set('semantic', v)} label={t('semanticTokens')} />
           </Row>
@@ -510,6 +543,7 @@ function SettingsSheet(props: {
           </div>
           <Section>{t('secNamingRules')}</Section>
           <Field rows={3} value={settings.customRules} onChange={(v) => set('customRules', v)} placeholder={t('namingRulesPlaceholder')} ariaLabel={t('secNamingRules')} />
+          <p className="hint">{t('namingRulesHint')}</p>
         </details>
 
         <Section>{t('secPreferences')}</Section>
@@ -551,6 +585,7 @@ function Scan({
   settings,
   setScope,
   onScan,
+  progress,
 }: {
   t: Translator
   busy: boolean
@@ -559,6 +594,7 @@ function Scan({
   settings: PluginSettings
   setScope: (s: ScanScope) => void
   onScan: () => void
+  progress: { done: number; total: number } | null
 }) {
   const selectionEmpty = scope === 'selection' && selCount === 0
   const hasLastRun = settings.lastColors > 0 || settings.lastType > 0
@@ -597,7 +633,7 @@ function Scan({
           <div style={{ marginTop: 4 }}>
             <ProgressBar />
             <div className="hint" style={{ textAlign: 'center', marginTop: 8 }}>
-              {t('scanning')}
+              {progress && progress.total > 0 ? t('scanProgress', { done: progress.done, total: progress.total }) : t('scanning')}
             </div>
           </div>
         )}
@@ -647,6 +683,15 @@ function Review(props: {
 
   const empty = inventory.colors.length === 0 && inventory.type.length === 0
   if (empty) {
+    const reason = inventory.meta.reason
+    const emptyBody =
+      reason === 'empty_selection'
+        ? t('emptyBodySelection')
+        : reason === 'empty_file'
+          ? t('emptyBodyFile')
+          : reason === 'empty_page'
+            ? t('emptyBodyPage')
+            : t('emptyBody')
     return (
       <div className="body">
         <div className="empty">
@@ -654,7 +699,7 @@ function Review(props: {
             <LayersIcon size={30} />
           </div>
           <h2>{t('emptyTitle')}</h2>
-          <p style={{ color: 'var(--muted)', maxWidth: 250, margin: 0 }}>{t('emptyBody')}</p>
+          <p style={{ color: 'var(--muted)', maxWidth: 250, margin: 0 }}>{emptyBody}</p>
         </div>
       </div>
     )
@@ -833,7 +878,7 @@ function MergeCard({
         <div className="merge-reason">{group.reason}</div>
       </div>
       <span className="merge-toggle">
-        <Toggle checked={on} onChange={onToggle} label="merge" />
+        <Toggle checked={on} onChange={onToggle} label={group.reason} />
       </span>
     </div>
   )
@@ -857,11 +902,12 @@ function Generate(props: {
   provider: PluginSettings['provider']
   setProvider: (p: PluginSettings['provider']) => void
   keyHexes: KeyColors
+  customRules: string
   onBack: () => void
   onParsed: (s: DesignSystem) => void
 }) {
-  const { t, inventory, groups, provider, setProvider, keyHexes, onBack, onParsed } = props
-  const prompt = useMemo(() => buildPrompt(inventory, groups, keyHexes), [inventory, groups, keyHexes])
+  const { t, inventory, groups, provider, setProvider, keyHexes, customRules, onBack, onParsed } = props
+  const prompt = useMemo(() => buildPrompt(inventory, groups, keyHexes, customRules), [inventory, groups, keyHexes, customRules])
   const [response, setResponse] = useState('')
   const [showPrompt, setShowPrompt] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -932,12 +978,17 @@ function Generate(props: {
                 </div>
               ))}
             {parsed && !parsed.ok && (
-              <div className="banner" style={{ marginTop: 8 }}>
-                {parsed.errors.slice(0, 4).map((e, i) => (
-                  <div key={i}>· {e}</div>
-                ))}
-                {parsed.errors.length > 4 && <div className="hint">+{parsed.errors.length - 4} more</div>}
-              </div>
+              <>
+                <div className="banner" style={{ marginTop: 8 }}>
+                  {parsed.errors.slice(0, 4).map((e, i) => (
+                    <div key={i}>· {e}</div>
+                  ))}
+                  {parsed.errors.length > 4 && <div className="hint">+{parsed.errors.length - 4} more</div>}
+                </div>
+                <p className="hint" style={{ marginTop: 8 }}>
+                  {t('aiPasteHelp')}
+                </p>
+              </>
             )}
           </>
         ) : (
@@ -1053,7 +1104,7 @@ function SuggestionCard({ base, s, on, onToggle }: { base: DesignSystem; s: Merg
         <div className="merge-reason">{s.rationale || s.into}</div>
       </div>
       <span className="merge-toggle">
-        <Toggle checked={on} onChange={onToggle} label="merge" />
+        <Toggle checked={on} onChange={onToggle} label={s.rationale || `${s.from.join(', ')} → ${s.into}`} />
       </span>
     </div>
   )
@@ -1089,6 +1140,8 @@ function Refine(props: {
   const mergesOn = suggestions.filter((s) => accepted[s.id]).length
   // Swap arming: first ⇄ click selects a source role, second swaps the two colors.
   const [swapArm, setSwapArm] = useState<string | null>(null)
+  // Clear an armed swap when switching tabs — the role buttons aren't shown there.
+  useEffect(() => setSwapArm(null), [tab])
   // Primitive options for the repoint dropdowns (canonical value, renamed label).
   const primOptions = useMemo(
     () => system.colorPrimitives.map((p) => ({ value: p.name, label: renames.prim[p.name] ?? p.name })),
@@ -1197,12 +1250,13 @@ function Refine(props: {
                         aria-label={t('semantic')}
                         onChange={(e) => onRename('sem', s.name, e.target.value)}
                       />
-                      {isText && <ContrastBadge ratio={ratio} />}
+                      {isText && <ContrastBadge ratio={ratio} title={t('contrastTitle', { ratio: ratio.toFixed(2) })} />}
                       <Select options={primOptions} value={s.alias} onChange={(v) => onRepoint(s.name, v)} />
                       <button
                         type="button"
                         className="step-btn"
-                        aria-label={t('swapRole')}
+                        aria-pressed={swapArm === s.name}
+                        aria-label={swapArm === s.name ? t('swapArmed', { name: s.name }) : t('swapRole')}
                         title={t('swapRole')}
                         style={swapArm === s.name ? { outline: '1px solid var(--accent)', color: 'var(--accent)' } : undefined}
                         onClick={() => tapSwap(s.name)}
@@ -1298,6 +1352,16 @@ function Refine(props: {
               <span className="v">{preview ? t('rebindCounts', { c: preview.rebindColors, t: preview.rebindText, s: preview.styles }) : '…'}</span>
             </div>
           )}
+          {issues.length > 0 && (
+            <div className="banner" style={{ marginTop: 8, textAlign: 'left' }}>
+              {issues.slice(0, 4).map((iss, k) => (
+                <div key={k}>
+                  · {iss.scope} #{iss.index + 1}: {iss.kind}
+                </div>
+              ))}
+              {issues.length > 4 && <div className="hint">+{issues.length - 4} more</div>}
+            </div>
+          )}
         </div>
       </div>
       <div className="footer">
@@ -1323,8 +1387,9 @@ function Done(props: {
   system: DesignSystem | null
   devMode: boolean
   onReset: () => void
+  onBack: () => void
 }) {
-  const { t, result, system, devMode, onReset } = props
+  const { t, result, system, devMode, onReset, onBack } = props
   return (
     <>
       <div className="body">
@@ -1366,6 +1431,12 @@ function Done(props: {
               </span>
             </div>
           )}
+          {result.skippedRemoteStyles > 0 && (
+            <div className="stat">
+              <span className="k">{t('statSkippedRemote')}</span>
+              <span className="v">{result.skippedRemoteStyles}</span>
+            </div>
+          )}
         </div>
 
         <div className="next-actions">
@@ -1387,18 +1458,27 @@ function Done(props: {
           {t('undoNote')}
         </p>
 
-        {devMode && result.errors.length > 0 && (
-          <details className="advanced" style={{ marginTop: 8 }}>
-            <summary>{t('errorLog', { n: result.errors.length })}</summary>
-            <div className="banner" style={{ textAlign: 'left' }}>
-              {result.errors.slice(0, 50).map((e, i) => (
-                <div key={i}>· {e}</div>
-              ))}
-            </div>
-          </details>
+        {result.errors.length > 0 && (
+          <>
+            <p className="hint" style={{ textAlign: 'center', marginTop: 8 }}>
+              {t('doneSkipped', { n: result.errors.length })}
+            </p>
+            {/* Always surfaced (not gated by dev mode) so a partial apply is never silently green. */}
+            <details className="advanced" style={{ marginTop: 4 }} open={devMode}>
+              <summary>{t('skippedDetails', { n: result.errors.length })}</summary>
+              <div className="banner" style={{ textAlign: 'left' }}>
+                {result.errors.slice(0, 50).map((e, i) => (
+                  <div key={i}>· {e}</div>
+                ))}
+              </div>
+            </details>
+          </>
         )}
       </div>
       <div className="footer">
+        <button className="btn-ghost" onClick={onBack}>
+          ← {t('backToRefine')}
+        </button>
         <button className="btn-primary" onClick={onReset}>
           {t('runAgain')}
         </button>

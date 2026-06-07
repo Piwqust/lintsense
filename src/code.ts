@@ -28,9 +28,13 @@ figma.on('selectionchange', postSelectionCount)
 figma.ui.onmessage = async (message: UIToPlugin) => {
   try {
     switch (message.type) {
-      case 'scan':
-        post({ type: 'inventory', inventory: await extractInventory(message.scope ?? 'page') })
+      case 'scan': {
+        const inventory = await extractInventory(message.scope ?? 'page', (done, total) =>
+          post({ type: 'scan-progress', done, total }),
+        )
+        post({ type: 'inventory', inventory })
         break
+      }
       case 'apply': {
         const result = await applySystem(message.system, message.options)
         post({ type: 'apply-result', result })
@@ -38,7 +42,7 @@ figma.ui.onmessage = async (message: UIToPlugin) => {
       }
       case 'preview': {
         const result = await previewLayers(message.system, message.options)
-        post({ type: 'preview-result', result })
+        post({ type: 'preview-result', result, nonce: message.nonce })
         break
       }
       case 'load-settings': {
@@ -53,7 +57,10 @@ figma.ui.onmessage = async (message: UIToPlugin) => {
         postSelectionCount()
         break
       case 'resize':
-        figma.ui.resize(Math.max(MIN_W, Math.round(message.width)), Math.max(MIN_H, Math.round(message.height)))
+        // Reject NaN/Infinity (Math.max wouldn't clamp them) before resizing.
+        if (Number.isFinite(message.width) && Number.isFinite(message.height)) {
+          figma.ui.resize(Math.max(MIN_W, Math.round(message.width)), Math.max(MIN_H, Math.round(message.height)))
+        }
         break
       case 'reveal':
         // Variables/collections aren't canvas nodes, so we can't zoom to them —
@@ -67,6 +74,9 @@ figma.ui.onmessage = async (message: UIToPlugin) => {
       case 'close':
         figma.closePlugin()
         break
+      default:
+        // TypeScript keeps this unreachable; the log guards against protocol drift.
+        console.warn('LintSense: unhandled message', (message as { type?: string }).type)
     }
   } catch (err) {
     post({ type: 'error', message: err instanceof Error ? err.message : String(err) })

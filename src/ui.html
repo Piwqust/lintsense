@@ -16,7 +16,8 @@
         --border-strong: rgba(255, 255, 255, 0.16);
         --text: #f3f3f3;
         --muted: #9a9a9a;
-        --faint: #6a6a6a;
+        /* #6a6a6a was ~2.9:1 on --bg (fails WCAG AA); #969696 clears 4.5:1 for small text */
+        --faint: #969696;
         --accent: #7cee4e;
         --accent-press: #6cd842;
         --accent-dim: rgba(124, 238, 78, 0.14);
@@ -668,6 +669,12 @@
         border: 1px solid var(--border);
         position: relative;
         cursor: default;
+        /* swatches may render as <button> when pickable — reset the UA chrome */
+        padding: 0;
+        margin: 0;
+        font: inherit;
+        appearance: none;
+        -webkit-appearance: none;
       }
       .ramp-step.click {
         cursor: pointer;
@@ -682,9 +689,11 @@
         left: 0;
         right: 0;
         text-align: center;
-        font-size: 8px;
-        color: rgba(255, 255, 255, 0.85);
-        text-shadow: 0 1px 1px rgba(0, 0, 0, 0.5);
+        font-size: 9px;
+        /* color + text-shadow are set inline per swatch (luminance-aware) so the
+           number stays legible on both light and dark steps */
+        color: rgba(255, 255, 255, 0.9);
+        text-shadow: 0 1px 1px rgba(0, 0, 0, 0.55);
         pointer-events: none;
       }
 

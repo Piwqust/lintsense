@@ -467,7 +467,9 @@ function heuristicSuggestions(
   const tokUsage = (t: TextToken) => t.fromIds.reduce((u, id) => u + (typeById.get(id)?.usage ?? 0), 0)
   const byStyle = new Map<string, TextToken[]>()
   for (const t of textTokens) {
-    const k = `${t.fontFamily}|${t.fontStyle}`
+    // Key on case + decoration too, so a size merge never folds an uppercase or
+    // underlined token into a plain one (parity with cluster/merge guards).
+    const k = `${t.fontFamily}|${t.fontStyle}|${t.textCase ?? ''}|${t.textDecoration ?? ''}`
     ;(byStyle.get(k) ?? byStyle.set(k, []).get(k)!).push(t)
   }
   for (const toks of byStyle.values()) {

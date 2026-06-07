@@ -20,6 +20,8 @@ export interface RGB {
   b: number
 }
 
+// Expects #rrggbb or #rrggbbaa; an alpha byte is intentionally ignored (callers
+// track opacity separately and want the opaque triplet for hue/ΔE/contrast).
 export function hexToRgb(hex: string): RGB {
   const clean = hex.replace('#', '')
   return {
@@ -152,7 +154,8 @@ export function relativeLuminance(hex: string): number {
   const lr = srgbToLinear(r)
   const lg = srgbToLinear(g)
   const lb = srgbToLinear(b)
-  return 0.2126 * lr + 0.7152 * lg + 0.0722 * lb
+  // Precise WCAG 2.1 coefficients (match the XYZ Y-row used in hexToLab).
+  return 0.2126729 * lr + 0.7151522 * lg + 0.072175 * lb
 }
 
 /** WCAG contrast ratio between two opaque hex colors (1..21). */

@@ -102,7 +102,8 @@ export async function clusterType(inventory: Inventory, sizeTolerance = DEFAULT_
         lineHeightKey(a) === lineHeightKey(b) &&
         a.letterSpacing.unit === b.letterSpacing.unit &&
         a.letterSpacing.value === b.letterSpacing.value &&
-        a.textCase === b.textCase
+        a.textCase === b.textCase &&
+        a.textDecoration === b.textDecoration // never merge underline/strikethrough away
       if (sameShape && Math.abs(a.fontSize - b.fontSize) <= sizeTolerance) {
         uf.union(i, j)
       }

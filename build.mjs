@@ -2,6 +2,10 @@ import * as esbuild from 'esbuild'
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
 
 const watch = process.argv.includes('--watch')
+// Minify production bundles (smaller plugin); inline sourcemaps in dev/watch so
+// errors map back to TypeScript. Both are off-by-default in esbuild otherwise.
+const minify = !watch
+const sourcemap = watch ? 'inline' : false
 
 // Figma's UI is a sandboxed iframe with no server to load external scripts from,
 // so the bundled UI JS must be inlined into a single HTML file.
@@ -25,6 +29,8 @@ const codeCtx = await esbuild.context({
   outfile: 'dist/code.js',
   target: 'es2017',
   format: 'iife',
+  minify,
+  sourcemap,
   logLevel: 'info',
 })
 
@@ -36,6 +42,8 @@ const uiCtx = await esbuild.context({
   target: 'es2017',
   format: 'iife',
   jsx: 'automatic',
+  minify,
+  sourcemap,
   define: { 'process.env.NODE_ENV': watch ? '"development"' : '"production"' },
   plugins: [htmlInlinePlugin],
   logLevel: 'info',

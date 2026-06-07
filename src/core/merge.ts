@@ -65,8 +65,15 @@ function foldTextTokens(system: DesignSystem, s: MergeSuggestion): DesignSystem 
   const fromSet = fromSetOf(s)
   // Font-safety: only ever fold tokens of the identical family + weight, so a
   // size merge can never silently change a typeface (defends every entry path).
+  // Case + decoration must also match, or a fold would silently drop an
+  // uppercase/underlined variant into a plain one.
   const folded = system.textTokens.filter(
-    (t) => fromSet.has(t.name) && t.fontFamily === into.fontFamily && t.fontStyle === into.fontStyle,
+    (t) =>
+      fromSet.has(t.name) &&
+      t.fontFamily === into.fontFamily &&
+      t.fontStyle === into.fontStyle &&
+      t.textCase === into.textCase &&
+      t.textDecoration === into.textDecoration,
   )
   if (!folded.length) return system
 

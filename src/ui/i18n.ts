@@ -125,7 +125,6 @@ const dict = {
   statRebound: { en: 'Layers rebound (color · text)', ru: 'Перепривязано (цвет · текст)' },
   revealVariables: { en: 'Find collections in Variables panel', ru: 'Открыть коллекции в панели переменных' },
   undoNote: { en: '⌘Z / Ctrl+Z undoes everything this created.', ru: '⌘Z / Ctrl+Z отменяет все изменения.' },
-  errorLog: { en: 'Error log ({n})', ru: 'Журнал ошибок ({n})' },
   runAgain: { en: 'Run again', ru: 'Запустить снова' },
 
   // settings sheet
@@ -133,7 +132,6 @@ const dict = {
   secNamingRules: { en: 'Naming rules', ru: 'Правила именования' },
   secPreferences: { en: 'Preferences', ru: 'Предпочтения' },
   advanced: { en: 'Advanced', ru: 'Дополнительно' },
-  colorScale: { en: 'Color scale', ru: 'Цветовая шкала' },
   mergeDeltaELabel: { en: 'Merge ΔE', ru: 'Слияние ΔE' },
   semanticTokens: { en: 'Semantic tokens', ru: 'Семантические токены' },
   hidePrimitivesLabel: { en: 'Hide primitives', ru: 'Скрыть примитивы' },
@@ -152,8 +150,20 @@ const dict = {
   devMode: { en: 'Developer mode', ru: 'Режим разработчика' },
   reset: { en: 'Reset', ru: 'Сбросить' },
   copySettings: { en: 'Copy settings JSON', ru: 'Скопировать настройки (JSON)' },
-  scaleTailwind: { en: 'Tailwind 50–950', ru: 'Tailwind 50–950' },
-  scaleRadix: { en: 'Radix 1–12 (soon)', ru: 'Radix 1–12 (скоро)' },
+
+  // --- review-pass additions ---
+  scanProgress: { en: 'Scanning… {done}/{total}', ru: 'Сканирование… {done}/{total}' },
+  emptyBodySelection: { en: 'The selected layers have no colors or text. Try scanning the whole page instead.', ru: 'В выбранных слоях нет цветов и текста. Просканируйте всю страницу.' },
+  emptyBodyPage: { en: 'This page has no colors or text. Try selecting layers or scanning the whole file.', ru: 'На этой странице нет цветов и текста. Выделите слои или просканируйте весь файл.' },
+  emptyBodyFile: { en: 'This file has no colors or text on any page.', ru: 'В этом файле нет цветов и текста ни на одной странице.' },
+  namingRulesHint: { en: 'Extra instructions sent to the AI prompt (the Instant draft ignores them).', ru: 'Доп. инструкции для ИИ-промпта (мгновенный черновик их игнорирует).' },
+  aiPasteHelp: { en: 'Trouble? Paste the FULL JSON — some chats truncate long replies. If it says “Invalid JSON”, re-copy the reply or use a larger-context model. Use “View prompt” to compare the shape.', ru: 'Не выходит? Вставьте JSON целиком — некоторые чаты обрезают длинные ответы. Если ошибка «Invalid JSON» — скопируйте ответ заново или возьмите модель с бо́льшим контекстом. Сверьтесь через «Показать промпт».' },
+  swapArmed: { en: 'Ready to swap — tap another role to swap with “{name}”', ru: 'Готово к обмену — нажмите другую роль, чтобы поменять с «{name}»' },
+  contrastTitle: { en: 'Contrast {ratio}:1 — WCAG AA body text needs 4.5:1', ru: 'Контрастность {ratio}:1 — для текста по WCAG AA нужно 4.5:1' },
+  statSkippedRemote: { en: 'Library styles skipped (read-only)', ru: 'Пропущено библиотечных стилей (только чтение)' },
+  doneSkipped: { en: '{n} item(s) were skipped — see details below', ru: 'пропущено элементов: {n} — подробности ниже' },
+  skippedDetails: { en: 'What was skipped ({n})', ru: 'Что пропущено ({n})' },
+  backToRefine: { en: 'Back to edit', ru: 'Вернуться к правке' },
 } as const
 
 export type StringKey = keyof typeof dict

@@ -2,8 +2,13 @@
 // + validate the JSON the user pastes back into a two-collection DesignSystem.
 
 import type { DesignSystem, Inventory, KeyColors, MergeGroup, MergeSuggestion, TextToken } from '../shared/types'
+import { validateTokenName } from './validate'
 
-export function buildPrompt(inventory: Inventory, groups: MergeGroup[], keyColors?: KeyColors): string {
+// Axis keys become DTCG path segments ({primitive.font.family.<key>}) and Figma
+// variable names, so they must be lowercase-alphanumeric with hyphens only.
+const KEY_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+
+export function buildPrompt(inventory: Inventory, groups: MergeGroup[], keyColors?: KeyColors, customRules?: string): string {
   // Compact, columnar inventory: declaring columns once and using one row per
   // item (instead of repeating JSON keys per object) cuts input tokens ~30-60%
   // on these uniform arrays. We also drop fields the model doesn't need:
@@ -27,6 +32,10 @@ export function buildPrompt(inventory: Inventory, groups: MergeGroup[], keyColor
   if (keyColors?.background) keyLines.push(`background/canvas = the primitive closest to ${keyColors.background}`)
   if (keyColors?.text) keyLines.push(`text/default = the primitive closest to ${keyColors.text}`)
   const brandLine = keyLines.length ? `\n\nKEY COLORS (authoritative — you MUST honor these):\n- ${keyLines.join('\n- ')}` : ''
+  // Free-text naming rules from Settings, folded into the RULES list (capped so a
+  // pathological paste can't dominate the prompt).
+  const trimmedRules = (customRules ?? '').trim().replace(/\s+/g, ' ').slice(0, 500)
+  const rulesLine = trimmedRules ? `\n- ADDITIONAL USER RULES (follow when they don't conflict with the above): ${trimmedRules}` : ''
 
   return `You are a design-systems expert. Turn this page inventory into a clean two-tier design system. Output ONLY minified JSON — no markdown fences, no comments, no trailing commas.
 
@@ -44,7 +53,7 @@ RULES
 - Use the CONTEXT column to name by PURPOSE, not by size. Text inside an Input/Field/TextArea/Search is body (NOT a heading just because it is large); inside a Button it is a label; a standalone Title/Header/Headline is heading or title; Caption/Hint/Helper is caption. For a color, context hints the semantic role: Button/CTA → brand, Border → border, Background/Surface/Card → background or surface, Icon → icon.
 - Never merge across family, weight, or italic. Only collapse same-style tokens differing by ≤1px (use MERGES as the candidates).
 - Never put a raw font-family name in a token name (use the family key only to disambiguate a collision).
-- Single mode (no light/dark).
+- Single mode (no light/dark).${rulesLine}
 
 MERGE ANALYSIS (advisory — list in "suggestedMerges"; do NOT bake these into the system above)
 Be THOROUGH: scan every color and every text style and propose every reasonable consolidation. When unsure, still list it as "optional" — the user curates each one, so surfacing more is better than missing one. Each entry: {kind, from:[names], into:name, rationale, tier}.
@@ -109,18 +118,46 @@ function validate(data: unknown): ParseResult {
 
   if (!Array.isArray(obj.colorPrimitives)) errors.push('Missing "colorPrimitives" array.')
   if (!Array.isArray(obj.textTokens)) errors.push('Missing "textTokens" array.')
+  // Font axes are only required when there are text tokens to reference them — a
+  // colors-only system legitimately has none. A clearer message than the per-token
+  // "undefined key" errors that would otherwise cascade.
+  if (textTokens.length) {
+    if (!Array.isArray(obj.fontFamilies)) errors.push('Missing "fontFamilies" array (required for text tokens).')
+    if (!Array.isArray(obj.fontWeights)) errors.push('Missing "fontWeights" array (required for text tokens).')
+    if (!Array.isArray(obj.fontSizes)) errors.push('Missing "fontSizes" array (required for text tokens).')
+  }
 
   const primitiveNames = new Set<string>()
   colorPrimitives.forEach((t, i) => {
     if (typeof t.name !== 'string') errors.push(`colorPrimitives[${i}].name must be a string.`)
-    else primitiveNames.add(t.name)
+    else {
+      primitiveNames.add(t.name)
+      const p = validateTokenName(t.name)
+      if (p) errors.push(`colorPrimitives[${i}].name "${t.name}" is not a valid token name (${p}).`)
+      const m = t.name.match(/-a(\d+)$/)
+      if (m && Number(m[1]) > 100) errors.push(`colorPrimitives[${i}].name "${t.name}" has an invalid opacity suffix (>100%).`)
+    }
     if (typeof t.value !== 'string' || !/^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(String(t.value)))
       errors.push(`colorPrimitives[${i}].value must be a #rrggbb or #rrggbbaa hex.`)
   })
   semanticColors.forEach((t, i) => {
-    if (typeof t.alias === 'string' && !primitiveNames.has(t.alias))
-      errors.push(`semanticColors[${i}].alias "${t.alias}" is not a defined primitive.`)
+    if (typeof t.name !== 'string') errors.push(`semanticColors[${i}].name must be a string.`)
+    else {
+      const p = validateTokenName(t.name)
+      if (p) errors.push(`semanticColors[${i}].name "${t.name}" is not a valid token name (${p}).`)
+    }
+    if (typeof t.alias !== 'string') errors.push(`semanticColors[${i}].alias must be a string.`)
+    else if (!primitiveNames.has(t.alias)) errors.push(`semanticColors[${i}].alias "${t.alias}" is not a defined primitive.`)
   })
+
+  // Axis keys must be DTCG-path safe (they're interpolated into token references).
+  const checkKeys = (rows: Record<string, unknown>[], field: string) =>
+    rows.forEach((r, i) => {
+      if (typeof r.key !== 'string' || !KEY_RE.test(r.key)) errors.push(`${field}[${i}].key "${r.key}" must be lowercase alphanumeric/hyphen.`)
+    })
+  checkKeys(fontFamilies, 'fontFamilies')
+  checkKeys(fontWeights, 'fontWeights')
+  checkKeys(fontSizes, 'fontSizes')
 
   const familyByKey = new Map(fontFamilies.map((f) => [String(f.key), String(f.value)]))
   const weightByKey = new Map(fontWeights.map((w) => [String(w.key), String(w.value)]))
@@ -131,6 +168,10 @@ function validate(data: unknown): ParseResult {
 
   textTokens.forEach((t, i) => {
     if (typeof t.name !== 'string') errors.push(`textTokens[${i}].name must be a string.`)
+    else {
+      const p = validateTokenName(t.name)
+      if (p) errors.push(`textTokens[${i}].name "${t.name}" is not a valid token name (${p}).`)
+    }
     if (!familyByKey.has(String(t.familyKey))) errors.push(`textTokens[${i}].familyKey "${t.familyKey}" is undefined.`)
     if (!weightByKey.has(String(t.weightKey))) errors.push(`textTokens[${i}].weightKey "${t.weightKey}" is undefined.`)
     if (!sizeByKey.has(String(t.sizeKey))) errors.push(`textTokens[${i}].sizeKey "${t.sizeKey}" is undefined.`)

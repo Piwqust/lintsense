@@ -32,6 +32,12 @@ async function variablesByName(ids: readonly string[]): Promise<Map<string, Vari
   return map
 }
 
+// Stamped into the description of every style LintSense creates, so a later run
+// reuses ITS OWN styles and never overwrites a user's same-named paint/text style.
+const STYLE_MARK = 'LintSense'
+const isOurs = (s: { description?: string } | null | undefined) => !!s && (s.description ?? '').includes(STYLE_MARK)
+const markDesc = (pages?: string[]) => (pages && pages.length ? `${STYLE_MARK} · Used on: ${pages.join(', ')}` : STYLE_MARK)
+
 const normStyle = (s: string) => s.toLowerCase().replace(/\s+/g, '')
 
 /** family -> (normalized style -> actual installed style), so we can map a
@@ -59,7 +65,7 @@ function resolveFont(family: string, style: string, idx: Map<string, Map<string,
 export async function applySystem(system: DesignSystem, options?: ApplyOptions): Promise<ApplyResult> {
   const hidePrimitives = options?.hidePrimitives ?? true
   const createStyles = options?.createStyles ?? false
-  const result: ApplyResult = { collections: 0, variables: 0, paintStyles: 0, textStyles: 0, boundColors: 0, boundText: 0, boundStyles: 0, errors: [] }
+  const result: ApplyResult = { collections: 0, variables: 0, paintStyles: 0, textStyles: 0, boundColors: 0, boundText: 0, boundStyles: 0, skippedRemoteStyles: 0, errors: [] }
 
   const existingCollections = await figma.variables.getLocalVariableCollectionsAsync()
   let primitives = existingCollections.find(c => c.name === 'Primitives')
@@ -73,8 +79,10 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
     result.collections++
   }
 
-  const pMode = primitives.modes[0].modeId
-  const sMode = semantic.modes[0].modeId
+  // defaultModeId is always present on a collection (modes[0] could in theory be
+  // empty if the API ever changed); this is the documented, safe accessor.
+  const pMode = primitives.defaultModeId
+  const sMode = semantic.defaultModeId
 
   const primVarsByName = await variablesByName(primitives.variableIds)
   const semVarsByName = await variablesByName(semantic.variableIds)
@@ -194,12 +202,14 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
 
       // Minimize color-style creation: variables are applied directly, so a
       // paint style per token is mostly legacy clutter. Only create one when
-      // the user opts in; always update an existing same-named style so it
-      // keeps resolving through the variable.
+      // the user opts in; update an existing style we created before, but never
+      // a same-named style the USER made (that would detach it from its color).
       let style = paintStylesByName.get(sem.name)
+      if (style && !isOurs(style)) style = undefined
       if (!style && createStyles) {
         style = figma.createPaintStyle()
         style.name = sem.name
+        style.description = markDesc()
         paintStylesByName.set(sem.name, style)
         result.paintStyles++
       }
@@ -226,7 +236,9 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
         continue
       }
       await figma.loadFontAsync(fontName)
-      let style = existingTextStyles.find(s => s.name === token.name)
+      // Reuse only a text style WE created before; never repurpose a user's
+      // same-named style (designers commonly already have a "body/md").
+      let style = existingTextStyles.find((s) => s.name === token.name && isOurs(s))
       if (!style) {
         style = figma.createTextStyle()
         style.name = token.name
@@ -238,7 +250,7 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
       style.letterSpacing = token.letterSpacing
       if (token.textCase) style.textCase = token.textCase as TextCase
       if (token.textDecoration) style.textDecoration = token.textDecoration as TextDecoration
-      if (token.pages && token.pages.length) style.description = `Used on: ${token.pages.join(', ')}`
+      style.description = markDesc(token.pages)
 
       // The primitive values mirror the literals, so these binds are safe.
       bindText(style, 'fontFamily', familyVars.get(token.familyKey), result)
@@ -274,7 +286,13 @@ export async function previewLayers(system: DesignSystem, options?: ApplyOptions
     alpha: p.value.length >= 9 ? parseInt(p.value.slice(7, 9), 16) / 255 : 1,
   }))
   const threshold = Math.max(options?.mergeDeltaE ?? 2, 1) + 0.5
-  const families = new Set(system.textTokens.map((t) => t.fontFamily))
+  // Only count text for families that will actually get a style: apply skips a
+  // token whose font variant isn't installed, so preview must too or its count
+  // overshoots the real rebind.
+  const fontIndex = await buildFontIndex()
+  const families = new Set(
+    system.textTokens.filter((t) => resolveFont(t.fontFamily, t.fontStyle, fontIndex)).map((t) => t.fontFamily),
+  )
   const hasText = families.size > 0
   const matches = (hex: string, alpha: number) =>
     prims.some((p) => Math.abs(p.alpha - alpha) <= 0.04 && deltaE2000(hex, p.hex) <= threshold)
@@ -292,8 +310,8 @@ export async function previewLayers(system: DesignSystem, options?: ApplyOptions
   }
 
   const pages = options?.rebindAllPages ? figma.root.children : [figma.currentPage]
+  if (options?.rebindAllPages) await Promise.all(pages.map((p) => p.loadAsync()))
   for (const page of pages) {
-    if (options?.rebindAllPages) await page.loadAsync()
     for (const node of page.findAll(() => true)) {
       if ('fills' in node && Array.isArray((node as GeometryMixin).fills)) {
         countPaints((node as GeometryMixin).fills as readonly Paint[], styleIdOf((node as GeometryMixin).fillStyleId))
@@ -409,8 +427,8 @@ async function rebindLayers(
   const styleIds = new Set<string>()
 
   const pages = allPages ? figma.root.children : [figma.currentPage]
+  if (allPages) await Promise.all(pages.map((p) => p.loadAsync()))
   for (const page of pages) {
-    if (allPages) await page.loadAsync()
     await rebindPage(page, prims, tokenStyles, threshold, hasText, styleIds, result)
   }
   await bindStylesToVariables(styleIds, prims, threshold, result)
@@ -470,10 +488,13 @@ async function rebindPage(
     // text: per styled segment, same-family match only (never changes a font)
     if (hasText && node.type === 'TEXT') {
       try {
-        for (const seg of node.getStyledTextSegments(['fontName', 'fontSize'])) {
+        const segments = node.getStyledTextSegments(['fontName', 'fontSize'])
+        // Load each distinct font once (Figma warns against repeat loads in a loop).
+        const fonts = new Map(segments.map((s) => [`${s.fontName.family} ${s.fontName.style}`, s.fontName]))
+        await Promise.all([...fonts.values()].map((f) => figma.loadFontAsync(f)))
+        for (const seg of segments) {
           const styleId = pickTextStyle(tokenStyles, seg.fontName.family, seg.fontName.style, seg.fontSize)
           if (!styleId) continue
-          await figma.loadFontAsync(seg.fontName)
           await node.setRangeTextStyleIdAsync(seg.start, seg.end, styleId)
           result.boundText++
         }
@@ -496,8 +517,13 @@ async function bindStylesToVariables(
   for (const id of styleIds) {
     try {
       const style = await figma.getStyleByIdAsync(id)
-      // Remote (library) styles are read-only — we can't bind variables into them.
-      if (!style || style.type !== 'PAINT' || style.remote) continue
+      if (!style || style.type !== 'PAINT') continue
+      // Remote (library) styles are read-only — count them so the UI can explain
+      // why some library-linked styles weren't updated.
+      if (style.remote) {
+        result.skippedRemoteStyles++
+        continue
+      }
       const ps = style as PaintStyle
       let count = 0
       const paints = ps.paints.map((p) => {
@@ -510,7 +536,7 @@ async function bindStylesToVariables(
         result.boundStyles++
       }
     } catch (err) {
-      result.errors.push(`bind style: ${errMsg(err)}`)
+      result.errors.push(`bind style ${id}: ${errMsg(err)}`)
     }
   }
 }

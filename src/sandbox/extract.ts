@@ -42,34 +42,45 @@ function selectionNodes(): SceneNode[] {
   return out
 }
 
-/** The most informative container name above a node, so tokens can be named by
- *  PURPOSE rather than size: the nearest component/instance (best signal), else
- *  the nearest frame/section. Empty when there's no meaningful ancestor. */
-function nodeContext(node: BaseNode): string {
+/** The most informative container names above a node, so tokens can be named by
+ *  PURPOSE rather than size. Returns the nearest component/instance (strongest
+ *  signal) AND the nearest frame/section, most-specific first — both feed
+ *  context-based naming (e.g. a "Submit" Button inside an "Auth" frame). Empty
+ *  when there's no meaningful ancestor. */
+function nodeContext(node: BaseNode): string[] {
   let n: BaseNode | null = node.parent
+  let component = ''
   let frame = ''
   while (n && n.type !== 'PAGE' && n.type !== 'DOCUMENT') {
-    if (n.type === 'COMPONENT' || n.type === 'INSTANCE' || n.type === 'COMPONENT_SET') return n.name
-    if (!frame && (n.type === 'FRAME' || n.type === 'SECTION')) frame = n.name
+    if (!component && (n.type === 'COMPONENT' || n.type === 'INSTANCE' || n.type === 'COMPONENT_SET')) component = n.name
+    else if (!frame && (n.type === 'FRAME' || n.type === 'SECTION')) frame = n.name
     n = n.parent
   }
-  return frame
+  return [component, frame].filter(Boolean)
 }
 
-export async function extractInventory(scope: ScanScope = 'page'): Promise<Inventory> {
+const PROGRESS_EVERY = 400
+
+export async function extractInventory(
+  scope: ScanScope = 'page',
+  onProgress?: (done: number, total: number) => void,
+): Promise<Inventory> {
   const colorMap = new Map<string, RawColor>()
   const typeMap = new Map<string, RawTextToken>()
   let colorSeq = 0
   let typeSeq = 0
   let activePage = figma.currentPage.name
+  let processed = 0
+  let total = 0
 
   function pushUnique(arr: string[], value: string, cap = 3) {
     if (value && arr.length < cap && !arr.includes(value)) arr.push(value)
   }
 
-  function addColor(hex: string, opacity: number, role: 'fill' | 'stroke' | 'text', sample: string, context: string) {
-    // Identity includes the opacity bucket, so the same hue used at different
-    // opacities (e.g. #060606 at 90% / 60%) becomes distinct tokens.
+  function addColor(hex: string, opacity: number, role: 'fill' | 'stroke' | 'text', sample: string, contexts: string[]) {
+    // Identity includes the opacity bucket (rounded to whole percent — fine for
+    // design, where sub-1% opacity differences are imperceptible), so the same
+    // hue used at different opacities (e.g. #060606 at 90% / 60%) is distinct.
     const key = `${hex}|${Math.round(opacity * 100)}`
     let entry = colorMap.get(key)
     if (!entry) {
@@ -78,7 +89,7 @@ export async function extractInventory(scope: ScanScope = 'page'): Promise<Inven
     }
     entry.usage[role]++
     pushUnique(entry.samples, sample)
-    if (context) pushUnique(entry.contexts!, context)
+    for (const c of contexts) pushUnique(entry.contexts!, c)
     pushUnique(entry.pages!, activePage, 12)
   }
 
@@ -87,100 +98,120 @@ export async function extractInventory(scope: ScanScope = 'page'): Promise<Inven
   // palette and inflated usage counts — every stop counted as another `fill`,
   // which skewed brand detection (brand = the most-used chromatic). Figma also
   // has no gradient variable type, so there is nothing to bind them to anyway.
-  function collectPaints(paints: readonly Paint[], role: 'fill' | 'stroke' | 'text', sample: string, context: string) {
+  function collectPaints(paints: readonly Paint[], role: 'fill' | 'stroke' | 'text', sample: string, contexts: string[]) {
     for (const paint of paints) {
       if (paint.visible === false) continue
       if (paint.type === 'SOLID') {
-        addColor(rgbToHex(paint.color), paint.opacity ?? 1, role, sample, context)
+        addColor(rgbToHex(paint.color), paint.opacity ?? 1, role, sample, contexts)
       }
     }
   }
 
   // Shadow/effect colors are real palette colors too (e.g. tinted shadows).
-  function collectEffects(effects: readonly Effect[], sample: string, context: string) {
+  function collectEffects(effects: readonly Effect[], sample: string, contexts: string[]) {
     for (const ef of effects) {
       if ((ef.type === 'DROP_SHADOW' || ef.type === 'INNER_SHADOW') && ef.visible !== false) {
-        addColor(rgbToHex(ef.color), ef.color.a ?? 1, 'fill', sample, context)
+        addColor(rgbToHex(ef.color), ef.color.a ?? 1, 'fill', sample, contexts)
       }
     }
   }
 
-  function processNodes(nodes: SceneNode[]) {
+  async function processNodes(nodes: SceneNode[]) {
     for (const node of nodes) {
-      const context = nodeContext(node)
-      if (node.type !== 'TEXT' && 'fills' in node && Array.isArray(node.fills)) {
-        collectPaints(node.fills, 'fill', node.name, context)
-      }
-      if ('strokes' in node && Array.isArray(node.strokes)) {
-        collectPaints(node.strokes, 'stroke', node.name, context)
-      }
-      if ('effects' in node && Array.isArray(node.effects)) {
-        collectEffects(node.effects, node.name, context)
-      }
-
-      if (node.type === 'TEXT') {
-        const segments = node.getStyledTextSegments([
-          'fontName',
-          'fontSize',
-          'lineHeight',
-          'letterSpacing',
-          'textCase',
-          'textDecoration',
-          'fills',
-        ])
-        for (const seg of segments) {
-          if (Array.isArray(seg.fills)) {
-            collectPaints(seg.fills, 'text', node.name, context)
-          }
-
-          const roundedSize = Math.round(seg.fontSize * 100) / 100
-          const key = [
-            seg.fontName.family,
-            seg.fontName.style,
-            roundedSize,
-            lineHeightKey(seg.lineHeight),
-            letterSpacingKey(seg.letterSpacing),
-            seg.textCase,
-            seg.textDecoration,
-          ].join('|')
-
-          let token = typeMap.get(key)
-          if (!token) {
-            token = {
-              id: `t${typeSeq++}`,
-              fontFamily: seg.fontName.family,
-              fontStyle: seg.fontName.style,
-              fontSize: roundedSize,
-              lineHeight: seg.lineHeight,
-              letterSpacing: seg.letterSpacing,
-              textCase: String(seg.textCase),
-              textDecoration: String(seg.textDecoration),
-              usage: 0,
-              samples: [],
-              contexts: [],
-              pages: [],
-            }
-            typeMap.set(key, token)
-          }
-          token.usage++
-          pushUnique(token.samples, node.name)
-          if (context) pushUnique(token.contexts!, context)
-          pushUnique(token.pages!, activePage, 12)
+      // A single malformed/deleted node (or a getStyledTextSegments throw) must
+      // not abort the whole scan — skip it and keep going.
+      try {
+        const contexts = nodeContext(node)
+        // TEXT colors come from per-segment fills below, not node-level fills.
+        if (node.type !== 'TEXT' && 'fills' in node && Array.isArray(node.fills)) {
+          collectPaints(node.fills, 'fill', node.name, contexts)
         }
+        if ('strokes' in node && Array.isArray(node.strokes)) {
+          collectPaints(node.strokes, 'stroke', node.name, contexts)
+        }
+        if ('effects' in node && Array.isArray(node.effects)) {
+          collectEffects(node.effects, node.name, contexts)
+        }
+
+        if (node.type === 'TEXT') {
+          const segments = node.getStyledTextSegments([
+            'fontName',
+            'fontSize',
+            'lineHeight',
+            'letterSpacing',
+            'textCase',
+            'textDecoration',
+            'fills',
+          ])
+          for (const seg of segments) {
+            if (Array.isArray(seg.fills)) {
+              collectPaints(seg.fills, 'text', node.name, contexts)
+            }
+
+            const roundedSize = Math.round(seg.fontSize * 100) / 100
+            const key = [
+              seg.fontName.family,
+              seg.fontName.style,
+              roundedSize,
+              lineHeightKey(seg.lineHeight),
+              letterSpacingKey(seg.letterSpacing),
+              seg.textCase,
+              seg.textDecoration,
+            ].join('|')
+
+            let token = typeMap.get(key)
+            if (!token) {
+              token = {
+                id: `t${typeSeq++}`,
+                fontFamily: seg.fontName.family,
+                fontStyle: seg.fontName.style,
+                fontSize: roundedSize,
+                lineHeight: seg.lineHeight,
+                letterSpacing: seg.letterSpacing,
+                textCase: String(seg.textCase),
+                textDecoration: String(seg.textDecoration),
+                usage: 0,
+                samples: [],
+                contexts: [],
+                pages: [],
+              }
+              typeMap.set(key, token)
+            }
+            token.usage++
+            pushUnique(token.samples, node.name)
+            for (const c of contexts) pushUnique(token.contexts!, c)
+            pushUnique(token.pages!, activePage, 12)
+          }
+        }
+      } catch {
+        /* skip this node; continue scanning the rest */
+      }
+
+      // Yield periodically on large scans so the sandbox stays responsive and the
+      // UI can show progress (a synchronous walk would block until the very end).
+      processed++
+      if (onProgress && processed % PROGRESS_EVERY === 0) {
+        onProgress(processed, total)
+        await new Promise((r) => setTimeout(r, 0))
       }
     }
   }
 
-  // Walk the chosen scope, tagging everything with the page it came from.
+  // Walk the chosen scope, tagging everything with the page it came from. Node
+  // lists are gathered first so `total` is known up front for accurate progress.
   const scannedPages: string[] = []
   let nodesScanned = 0
   if (scope === 'file') {
     await figma.loadAllPagesAsync()
-    for (const page of figma.root.children) {
-      activePage = page.name
+    const perPage = figma.root.children.map((page) => {
       const nodes: SceneNode[] = []
       collectVisible(page, nodes, false)
-      processNodes(nodes)
+      return { page, nodes }
+    })
+    total = perPage.reduce((s, x) => s + x.nodes.length, 0)
+    for (const { page, nodes } of perPage) {
+      activePage = page.name
+      await processNodes(nodes)
       scannedPages.push(page.name)
       nodesScanned += nodes.length
     }
@@ -191,16 +222,28 @@ export async function extractInventory(scope: ScanScope = 'page'): Promise<Inven
       collectVisible(figma.currentPage, out, false)
       return out
     })()
-    processNodes(nodes)
+    total = nodes.length
+    await processNodes(nodes)
     scannedPages.push(figma.currentPage.name)
     nodesScanned = nodes.length
   }
+  onProgress?.(total, total)
 
   const colors = [...colorMap.values()].sort((a, b) => totalUsage(b) - totalUsage(a))
   const type = [...typeMap.values()].sort((a, b) => b.fontSize - a.fontSize || b.usage - a.usage)
 
+  // Tell the UI why a scan came back empty, so it can tailor the empty state.
+  const reason =
+    colors.length === 0 && type.length === 0
+      ? scope === 'selection'
+        ? ('empty_selection' as const)
+        : scope === 'file'
+          ? ('empty_file' as const)
+          : ('empty_page' as const)
+      : undefined
+
   return {
-    meta: { pageName: figma.currentPage.name, nodesScanned, scope, pages: scannedPages },
+    meta: { pageName: figma.currentPage.name, nodesScanned, scope, pages: scannedPages, reason },
     colors,
     type,
   }
