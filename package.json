@@ -1,6 +1,6 @@
 {
   "name": "lintsense",
-  "version": "0.1.0",
+  "version": "2.0.0",
   "private": true,
   "description": "Figma plugin that extracts a page's colors and typography into a ready-to-use design system (variables + styles) with AI.",
   "license": "MIT",
