@@ -9,6 +9,7 @@ import type {
   FontSizeToken,
   FontWeightToken,
   Inventory,
+  KeyColors,
   LetterSpacingToken,
   LineHeightToken,
   MergeGroup,
@@ -186,7 +187,7 @@ function isItalic(style: string): boolean {
 
 // --- main -------------------------------------------------------------------
 
-export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: MergeGroup[], brandHex?: string): DesignSystem {
+export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: MergeGroup[], keyColors?: KeyColors): DesignSystem {
   const colorById = new Map(inventory.colors.map((c) => [c.id, c]))
 
   // 1. fold accepted color merges into representatives
@@ -240,6 +241,15 @@ export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: Merge
   const light = (c: RawColor) => hexToOklch(c.hex).l
   const neutrals = inventory.colors.filter(isNeutral)
 
+  // User-designated key colors win over every heuristic guess (added first, so
+  // the auto rules below skip these already-claimed role names).
+  if (inventory.colors.length) {
+    const nearestColor = (hex: string) => inventory.colors.reduce((b, c) => (deltaE2000(c.hex, hex) < deltaE2000(b.hex, hex) ? c : b))
+    if (keyColors?.brand) addRole('brand/primary', nearestColor(keyColors.brand))
+    if (keyColors?.background) addRole('background/canvas', nearestColor(keyColors.background))
+    if (keyColors?.text) addRole('text/default', nearestColor(keyColors.text))
+  }
+
   addRole('background/canvas', topBy(neutrals.filter((c) => light(c) > 0.9), (c) => c.usage.fill))
   addRole('background/subtle', topBy(neutrals.filter((c) => light(c) > 0.8 && light(c) <= 0.95), (c) => c.usage.fill))
   addRole('background/inverse', topBy(neutrals.filter((c) => light(c) < 0.25), (c) => c.usage.fill + c.usage.text))
@@ -249,15 +259,10 @@ export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: Merge
   addRole('border/default', topBy(neutrals.filter((c) => light(c) >= 0.7 && light(c) < 0.9), (c) => c.usage.stroke))
   addRole('border/subtle', topBy(neutrals.filter((c) => light(c) >= 0.85), (c) => c.usage.stroke))
 
-  // Brand: if the user picked one in Review, honor it (nearest extracted color);
-  // otherwise guess the most-prominent chromatic color by TOTAL usage (fill +
-  // stroke + text), since brand accents also appear as borders/icons/links.
+  // Brand fallback (when the user didn't pick one): the most-prominent chromatic
+  // color by TOTAL usage — brand accents also appear as borders/icons/links.
   const chromatic = inventory.colors.filter((c) => !isNeutral(c))
-  const brandPick =
-    brandHex && inventory.colors.length
-      ? inventory.colors.reduce((best, c) => (deltaE2000(c.hex, brandHex) < deltaE2000(best.hex, brandHex) ? c : best))
-      : topBy(chromatic, colorTotal)
-  addRole('brand/primary', brandPick)
+  addRole('brand/primary', topBy(chromatic, colorTotal))
   addRole('feedback/danger', topBy(chromatic.filter((c) => colorFamily(c.hex) === 'red'), colorTotal))
   addRole('feedback/success', topBy(chromatic.filter((c) => colorFamily(c.hex) === 'green'), colorTotal))
   addRole('feedback/warning', topBy(chromatic.filter((c) => ['amber', 'orange', 'yellow'].includes(colorFamily(c.hex))), colorTotal))

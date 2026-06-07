@@ -5,6 +5,14 @@
 /** Where a scan reads nodes from. */
 export type ScanScope = 'page' | 'selection' | 'file'
 
+/** Colors the user designates up front in Review (hex values), so role detection
+ *  isn't left to guessing. Each overrides the corresponding semantic role. */
+export interface KeyColors {
+  brand?: string
+  background?: string
+  text?: string
+}
+
 /** Persisted plugin settings (stored via figma.clientStorage). */
 export interface PluginSettings {
   scale: 'tailwind' | 'radix'
@@ -200,6 +208,13 @@ export interface ApplyOptions {
   /** Create a paint style per semantic token. Off by default — variables are
    *  applied directly, so styles are mostly legacy and add clutter. */
   createStyles?: boolean
+}
+
+/** Read-only dry run shown before Apply: how many layers/styles would change. */
+export interface PreviewResult {
+  rebindColors: number // fill/stroke paints that would bind to a variable
+  rebindText: number // text segments that would take a text style
+  styles: number // distinct paint styles that would be bound to a variable
 }
 
 export interface ApplyResult {

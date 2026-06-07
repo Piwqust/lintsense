@@ -1,12 +1,13 @@
 // Message contract between the UI iframe and the sandbox (code.ts).
 // Both sides import these types so the postMessage payloads stay in sync.
 
-import type { ApplyOptions, ApplyResult, DesignSystem, Inventory, PluginSettings, ScanScope } from './types'
+import type { ApplyOptions, ApplyResult, DesignSystem, Inventory, PluginSettings, PreviewResult, ScanScope } from './types'
 
 /** Messages sent from the UI iframe -> sandbox (code.ts). */
 export type UIToPlugin =
   | { type: 'scan'; scope?: ScanScope }
   | { type: 'apply'; system: DesignSystem; options?: ApplyOptions }
+  | { type: 'preview'; system: DesignSystem; options?: ApplyOptions }
   | { type: 'load-settings' }
   | { type: 'save-settings'; settings: PluginSettings }
   | { type: 'get-selection-count' }
@@ -18,6 +19,7 @@ export type UIToPlugin =
 export type PluginToUI =
   | { type: 'inventory'; inventory: Inventory }
   | { type: 'apply-result'; result: ApplyResult }
+  | { type: 'preview-result'; result: PreviewResult }
   | { type: 'settings'; settings: PluginSettings | null }
   | { type: 'selection-count'; count: number }
   | { type: 'error'; message: string }

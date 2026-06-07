@@ -1,9 +1,9 @@
 // Stage 3 (copy-paste mode) — build the AI prompt from the inventory, and parse
 // + validate the JSON the user pastes back into a two-collection DesignSystem.
 
-import type { DesignSystem, Inventory, MergeGroup, MergeSuggestion, TextToken } from '../shared/types'
+import type { DesignSystem, Inventory, KeyColors, MergeGroup, MergeSuggestion, TextToken } from '../shared/types'
 
-export function buildPrompt(inventory: Inventory, groups: MergeGroup[], brandHex?: string): string {
+export function buildPrompt(inventory: Inventory, groups: MergeGroup[], keyColors?: KeyColors): string {
   // Compact, columnar inventory: declaring columns once and using one row per
   // item (instead of repeating JSON keys per object) cuts input tokens ~30-60%
   // on these uniform arrays. We also drop fields the model doesn't need:
@@ -20,9 +20,13 @@ export function buildPrompt(inventory: Inventory, groups: MergeGroup[], brandHex
     .map((t) => `${t.id} | ${t.fontFamily} | ${t.fontStyle} | ${Math.round(t.fontSize * 100) / 100} | ${t.usage}${ctx(t.contexts)}`)
     .join('\n')
   const merges = groups.length ? groups.map((g) => `${g.id} ${g.kind} ${g.members.join(',')}`).join('\n') : '(none)'
-  // The user can designate the brand color in Review; when set, it overrides the
-  // model's own guess so brand/primary is always the color they intended.
-  const brandLine = brandHex ? `\n\nBRAND COLOR (authoritative): ${brandHex} — the primitive closest to this MUST be aliased as brand/primary.` : ''
+  // The user can designate key colors in Review; when set they are authoritative
+  // (override the model's own guesses) so the core roles are always intentional.
+  const keyLines: string[] = []
+  if (keyColors?.brand) keyLines.push(`brand/primary = the primitive closest to ${keyColors.brand}`)
+  if (keyColors?.background) keyLines.push(`background/canvas = the primitive closest to ${keyColors.background}`)
+  if (keyColors?.text) keyLines.push(`text/default = the primitive closest to ${keyColors.text}`)
+  const brandLine = keyLines.length ? `\n\nKEY COLORS (authoritative — you MUST honor these):\n- ${keyLines.join('\n- ')}` : ''
 
   return `You are a design-systems expert. Turn this page inventory into a clean two-tier design system. Output ONLY minified JSON — no markdown fences, no comments, no trailing commas.
 

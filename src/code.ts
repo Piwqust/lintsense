@@ -2,7 +2,7 @@
 // Routes messages from the UI to the extraction / apply modules and persists
 // settings via figma.clientStorage.
 
-import { applySystem } from './sandbox/apply'
+import { applySystem, previewLayers } from './sandbox/apply'
 import { extractInventory } from './sandbox/extract'
 import type { PluginToUI, UIToPlugin } from './shared/messages'
 import type { PluginSettings } from './shared/types'
@@ -34,6 +34,11 @@ figma.ui.onmessage = async (message: UIToPlugin) => {
       case 'apply': {
         const result = await applySystem(message.system, message.options)
         post({ type: 'apply-result', result })
+        break
+      }
+      case 'preview': {
+        const result = await previewLayers(message.system, message.options)
+        post({ type: 'preview-result', result })
         break
       }
       case 'load-settings': {

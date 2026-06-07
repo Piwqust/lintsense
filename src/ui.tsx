@@ -17,7 +17,7 @@ import { reconcileText } from './core/reconcile'
 import { groupByHue, groupPrimitives } from './core/ramp'
 import { validateSystem } from './core/validate'
 import type { PluginToUI, UIToPlugin } from './shared/messages'
-import type { ApplyResult, DesignSystem, Inventory, MergeGroup, MergeSuggestion, PluginSettings, ScanScope } from './shared/types'
+import type { ApplyResult, DesignSystem, Inventory, KeyColors, MergeGroup, MergeSuggestion, PluginSettings, PreviewResult, ScanScope } from './shared/types'
 import {
   CheckIcon,
   ContrastBadge,
@@ -69,11 +69,12 @@ function copyText(text: string): void {
 
 const SAMPLE = 'The quick brown fox'
 
-type Stage = 'scan' | 'review' | 'generate' | 'refine' | 'done'
-// Four honest rail nodes; `done` maps past the last node so every step reads as
-// complete. The Instant-draft path lands on `refine`, leaving Generate showing
-// as done (the system *was* generated) — so the rail never lies.
-const STAGE_INDEX: Record<Stage, number> = { scan: 0, review: 1, generate: 2, refine: 3, done: 4 }
+type Stage = 'scan' | 'review' | 'refine' | 'done'
+type KeyRole = 'brand' | 'background' | 'text'
+const KEY_ROLES: KeyRole[] = ['brand', 'background', 'text']
+// Three rail nodes; `done` maps past the last so every step reads complete.
+// Generation (Instant draft or inline AI) happens within Review — no separate stage.
+const STAGE_INDEX: Record<Stage, number> = { scan: 0, review: 1, refine: 2, done: 3 }
 
 const DEFAULTS: PluginSettings = {
   scale: 'tailwind',
@@ -134,9 +135,10 @@ function App() {
   const [inventory, setInventory] = useState<Inventory | null>(null)
   const [groups, setGroups] = useState<MergeGroup[]>([])
   const [accepted, setAccepted] = useState<Record<string, boolean>>({})
-  // The color the user marked as their brand in Review (a RawColor id), so brand
-  // detection isn't left to guessing. Flows into both generation paths.
-  const [brandColorId, setBrandColorId] = useState<string | null>(null)
+  // Key colors the user assigns in Review (role -> RawColor id), so role detection
+  // isn't left to guessing. `activeRole` is the slot a swatch tap fills.
+  const [keyColors, setKeyColors] = useState<Partial<Record<KeyRole, string>>>({})
+  const [activeRole, setActiveRole] = useState<KeyRole>('brand')
   const [system, setSystem] = useState<DesignSystem | null>(null)
   // Curation state for the generated system: which merge suggestions are applied,
   // and a name-keyed rename overlay applied AFTER merges (so toggling a merge
@@ -147,6 +149,8 @@ function App() {
   // a wrong brand/primary) or swap two roles' colors. Keyed by canonical role name.
   const [aliasOverrides, setAliasOverrides] = useState<Record<string, string>>({})
   const [result, setResult] = useState<ApplyResult | null>(null)
+  // Read-only dry run shown in Refine's Apply zone (null = pending/unavailable).
+  const [preview, setPreview] = useState<PreviewResult | null>(null)
 
   function set<K extends keyof PluginSettings>(key: K, value: PluginSettings[K]) {
     setSettings((s) => ({ ...s, [key]: value }))
@@ -185,6 +189,8 @@ function App() {
         loadedRef.current = true
       } else if (msg.type === 'selection-count') {
         setSelCount(msg.count)
+      } else if (msg.type === 'preview-result') {
+        setPreview(msg.result)
       } else if (msg.type === 'error') {
         setBusy(false)
         setError(msg.message)
@@ -234,19 +240,42 @@ function App() {
       return { ...a, [roleA]: aliasOf(roleB), [roleB]: aliasOf(roleA) }
     })
 
+  // Refine's Apply zone shows a read-only dry run of what Apply will rebind.
+  // Refresh when the stage, merged primitives, or rebind options change (renames
+  // don't affect counts, so depending on mergedSystem avoids per-keystroke spam).
+  useEffect(() => {
+    if (stage !== 'refine' || !mergedSystem) return
+    setPreview(null)
+    post({
+      type: 'preview',
+      system: mergedSystem,
+      options: {
+        hidePrimitives: settings.hidePrimitives,
+        rebindLayers: settings.rebindLayers,
+        mergeDeltaE: settings.mergeDeltaE,
+        rebindAllPages: inventory?.meta.scope === 'file',
+        createStyles: settings.createStyles,
+      },
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stage, mergedSystem, settings.rebindLayers, settings.mergeDeltaE, inventory?.meta.scope])
+
   function scan() {
     setBusy(true)
     setError(null)
     post({ type: 'scan', scope })
   }
-  const brandHex = useMemo(
-    () => (brandColorId && inventory ? inventory.colors.find((c) => c.id === brandColorId)?.hex : undefined),
-    [brandColorId, inventory],
-  )
-  function generate(useAI: boolean) {
+  const keyHexes = useMemo<KeyColors>(() => {
+    if (!inventory) return {}
+    const hex = (id?: string) => (id ? inventory.colors.find((c) => c.id === id)?.hex : undefined)
+    return { brand: hex(keyColors.brand), background: hex(keyColors.background), text: hex(keyColors.text) }
+  }, [keyColors, inventory])
+  function assignKeyColor(id: string) {
+    setKeyColors((k) => ({ ...k, [activeRole]: k[activeRole] === id ? undefined : id }))
+  }
+  function instantDraft() {
     if (!inventory) return
-    if (useAI) return setStage('generate')
-    finalize(buildHeuristicSystem(inventory, acceptedGroups, brandHex))
+    finalize(buildHeuristicSystem(inventory, acceptedGroups, keyHexes))
   }
   function finalize(s: DesignSystem) {
     // The AI prompt omits line-height/letter-spacing/case/decoration to save
@@ -284,7 +313,8 @@ function App() {
     setStage('scan')
     setInventory(null)
     setGroups([])
-    setBrandColorId(null)
+    setKeyColors({})
+    setActiveRole('brand')
     setSystem(null)
     setMergeAccepted({})
     setRenames({ prim: {}, sem: {}, text: {} })
@@ -294,7 +324,7 @@ function App() {
     post({ type: 'get-selection-count' })
   }
 
-  const railSteps = [t('stepScan'), t('stepReview'), t('stepGenerate'), t('stepRefine')]
+  const railSteps = [t('stepScan'), t('stepReview'), t('stepRefine')]
 
   return (
     <div className="app">
@@ -353,20 +383,14 @@ function App() {
                 onToggle={(id) => setAccepted((a) => ({ ...a, [id]: !a[id] }))}
                 onAcceptAll={(v) => setAccepted(Object.fromEntries(groups.map((g) => [g.id, v])))}
                 acceptedGroups={acceptedGroups}
-                brandColorId={brandColorId}
-                onPickBrand={(id) => setBrandColorId((cur) => (cur === id ? null : id))}
-                onGenerate={generate}
-              />
-            )}
-            {stage === 'generate' && inventory && (
-              <Generate
-                t={t}
-                inventory={inventory}
-                groups={acceptedGroups}
+                keyColors={keyColors}
+                activeRole={activeRole}
+                setActiveRole={setActiveRole}
+                onAssignColor={assignKeyColor}
                 provider={settings.provider}
                 setProvider={(p) => set('provider', p)}
-                brandHex={brandHex}
-                onBack={() => setStage('review')}
+                keyHexes={keyHexes}
+                onInstant={instantDraft}
                 onParsed={finalize}
               />
             )}
@@ -386,6 +410,7 @@ function App() {
                 accepted={mergeAccepted}
                 onToggleMerge={(id) => setMergeAccepted((a) => ({ ...a, [id]: !a[id] }))}
                 onToggleAllMerges={(v) => setMergeAccepted(Object.fromEntries((system.suggestedMerges ?? []).map((m) => [m.id, v])))}
+                preview={preview}
                 busy={busy}
                 onBack={() => setStage('review')}
                 onApply={apply}
@@ -585,14 +610,21 @@ function Review(props: {
   accepted: Record<string, boolean>
   semantic: boolean
   acceptedGroups: MergeGroup[]
-  brandColorId: string | null
-  onPickBrand: (id: string) => void
+  keyColors: Partial<Record<KeyRole, string>>
+  activeRole: KeyRole
+  setActiveRole: (r: KeyRole) => void
+  onAssignColor: (id: string) => void
+  provider: PluginSettings['provider']
+  setProvider: (p: PluginSettings['provider']) => void
+  keyHexes: KeyColors
   onToggle: (id: string) => void
   onAcceptAll: (v: boolean) => void
-  onGenerate: (useAI: boolean) => void
+  onInstant: () => void
+  onParsed: (s: DesignSystem) => void
 }) {
-  const { t, inventory, groups, accepted, semantic, acceptedGroups, brandColorId, onPickBrand, onToggle, onAcceptAll, onGenerate } = props
-  const brandHex = brandColorId ? inventory.colors.find((c) => c.id === brandColorId)?.hex : undefined
+  const { t, inventory, groups, accepted, semantic, acceptedGroups, keyColors, activeRole, setActiveRole, onAssignColor, provider, setProvider, keyHexes, onToggle, onAcceptAll, onInstant, onParsed } = props
+  const [showAi, setShowAi] = useState(false)
+  const hexOf = (id?: string) => (id ? inventory.colors.find((c) => c.id === id)?.hex : undefined)
   const colorById = useMemo(() => new Map(inventory.colors.map((c) => [c.id, c])), [inventory])
   const typeById = useMemo(() => new Map(inventory.type.map((tk) => [tk.id, tk])), [inventory])
   const hueGroups = useMemo(() => groupByHue(inventory.colors), [inventory])
@@ -655,20 +687,25 @@ function Review(props: {
 
         {inventory.colors.length > 0 && (
           <>
+            <Section>{t('keyColors')}</Section>
+            <div className="keyslots">
+              {KEY_ROLES.map((role) => {
+                const hex = hexOf(keyColors[role])
+                return (
+                  <button key={role} className={`keyslot${activeRole === role ? ' active' : ''}`} onClick={() => setActiveRole(role)}>
+                    <span className="dot" style={hex ? { background: hex } : { background: 'transparent', borderStyle: 'dashed' }} />
+                    {t(`role_${role}` as never)}
+                  </button>
+                )
+              })}
+            </div>
+            <p className="hint" style={{ marginBottom: 10 }}>{t('keyColorsHint', { role: t(`role_${activeRole}` as never) })}</p>
+
             <Section>
               {t('colors')} · {inventory.colors.length}
             </Section>
-            <p className="hint" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
-              {brandHex ? (
-                <>
-                  <span className="dot" style={{ background: brandHex }} /> {t('brandSet', { hex: brandHex })}
-                </>
-              ) : (
-                t('brandHint')
-              )}
-            </p>
             {hueGroups.map((g) => (
-              <Ramp key={g.family} family={g.family} members={g.members} onPick={onPickBrand} selectedId={brandColorId ?? undefined} />
+              <Ramp key={g.family} family={g.family} members={g.members} onPick={onAssignColor} selectedId={keyColors[activeRole]} />
             ))}
           </>
         )}
@@ -727,14 +764,18 @@ function Review(props: {
             />
           ))
         )}
+
+        {showAi && (
+          <AiPanel t={t} inventory={inventory} groups={acceptedGroups} provider={provider} setProvider={setProvider} keyHexes={keyHexes} onUse={onParsed} />
+        )}
       </div>
       <div className="footer">
-        <button className="btn" onClick={() => onGenerate(false)}>
+        <button className="btn" onClick={onInstant}>
           {t('instantDraft')}
         </button>
-        <button className="btn-primary" onClick={() => onGenerate(true)}>
+        <button className={`btn-primary${showAi ? ' active' : ''}`} onClick={() => setShowAi((v) => !v)}>
           <SparkIcon size={12} />
-          {t('generateAI')}
+          {showAi ? t('hideAi') : t('generateAI')}
         </button>
       </div>
     </>
@@ -806,18 +847,18 @@ const PROVIDERS: { value: PluginSettings['provider']; live: boolean }[] = [
   { value: 'local', live: false },
 ]
 
-function Generate(props: {
+// Inline AI copy-paste panel, expanded within Review (no longer a separate stage).
+function AiPanel(props: {
   t: Translator
   inventory: Inventory
   groups: MergeGroup[]
   provider: PluginSettings['provider']
   setProvider: (p: PluginSettings['provider']) => void
-  brandHex?: string
-  onBack: () => void
-  onParsed: (s: DesignSystem) => void
+  keyHexes: KeyColors
+  onUse: (s: DesignSystem) => void
 }) {
-  const { t, inventory, groups, provider, setProvider, brandHex, onBack, onParsed } = props
-  const prompt = useMemo(() => buildPrompt(inventory, groups, brandHex), [inventory, groups, brandHex])
+  const { t, inventory, groups, provider, setProvider, keyHexes, onUse } = props
+  const prompt = useMemo(() => buildPrompt(inventory, groups, keyHexes), [inventory, groups, keyHexes])
   const [response, setResponse] = useState('')
   const [showPrompt, setShowPrompt] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -828,9 +869,8 @@ function Generate(props: {
   const isLive = provider === 'copy-paste'
 
   return (
-    <>
-      <div className="body">
-        <Section>{t('provider')}</Section>
+    <div className="ai-panel">
+      <Section>{t('provider')}</Section>
         <div className="provider-grid">
           {PROVIDERS.map((p) => (
             <button
@@ -895,6 +935,16 @@ function Generate(props: {
                 {parsed.errors.length > 4 && <div className="hint">+{parsed.errors.length - 4} more</div>}
               </div>
             )}
+            <button
+              className="btn-primary"
+              style={{ width: '100%', marginTop: 10 }}
+              disabled={!parsed || !parsed.ok}
+              onClick={() => {
+                if (parsed && parsed.ok) onUse(parsed.system)
+              }}
+            >
+              {t('useSystem')}
+            </button>
           </>
         ) : (
           <div className="empty" style={{ marginTop: 16 }}>
@@ -905,22 +955,7 @@ function Generate(props: {
             <p style={{ color: 'var(--muted)', maxWidth: 250, margin: 0 }}>{t('soonBody')}</p>
           </div>
         )}
-      </div>
-      <div className="footer">
-        <button className="btn-ghost" onClick={onBack}>
-          ← {t('back')}
-        </button>
-        <button
-          className="btn-primary"
-          disabled={!isLive || !parsed || !parsed.ok}
-          onClick={() => {
-            if (parsed && parsed.ok) onParsed(parsed.system)
-          }}
-        >
-          {t('useSystem')}
-        </button>
-      </div>
-    </>
+    </div>
   )
 }
 
@@ -935,19 +970,22 @@ function SuggestionPanel(props: {
   accepted: Record<string, boolean>
   onToggle: (id: string) => void
   onToggleAll: (v: boolean) => void
+  embedded?: boolean
 }) {
-  const { t, base, suggestions, accepted, onToggle, onToggleAll } = props
+  const { t, base, suggestions, accepted, onToggle, onToggleAll, embedded } = props
   if (!suggestions.length) return null
   const recommended = suggestions.filter((s) => s.tier === 'recommended')
   const optional = suggestions.filter((s) => s.tier !== 'recommended')
   const onCount = suggestions.filter((s) => accepted[s.id]).length
   return (
     <div style={{ marginBottom: 12 }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <Section>
-          {t('mergeSuggestions')} · {onCount}/{suggestions.length}
-        </Section>
-        <div style={{ display: 'flex', gap: 6, marginTop: 12 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: embedded ? 'flex-end' : 'space-between' }}>
+        {!embedded && (
+          <Section>
+            {t('mergeSuggestions')} · {onCount}/{suggestions.length}
+          </Section>
+        )}
+        <div style={{ display: 'flex', gap: 6, marginTop: embedded ? 6 : 12 }}>
           <button className="btn-ghost" style={{ padding: '2px 6px', fontSize: 11 }} onClick={() => onToggleAll(true)}>
             {t('acceptAll')}
           </button>
@@ -1031,12 +1069,15 @@ function Refine(props: {
   accepted: Record<string, boolean>
   onToggleMerge: (id: string) => void
   onToggleAllMerges: (v: boolean) => void
+  preview: PreviewResult | null
   busy: boolean
   onBack: () => void
   onApply: () => void
 }) {
-  const { t, base, system, finalSystem, settings, set, renames, onRename, onRepoint, onSwap, suggestions, accepted, onToggleMerge, onToggleAllMerges, busy, onBack, onApply } = props
+  const { t, base, system, finalSystem, settings, set, renames, onRename, onRepoint, onSwap, suggestions, accepted, onToggleMerge, onToggleAllMerges, preview, busy, onBack, onApply } = props
   const [tab, setTab] = useState<RefineTab>(system.semanticColors.length ? 'semantic' : 'colors')
+  const [showMerges, setShowMerges] = useState(false)
+  const mergesOn = suggestions.filter((s) => accepted[s.id]).length
   // Swap arming: first ⇄ click selects a source role, second swaps the two colors.
   const [swapArm, setSwapArm] = useState<string | null>(null)
   // Primitive options for the repoint dropdowns (canonical value, renamed label).
@@ -1100,22 +1141,14 @@ function Refine(props: {
             <div className="sub">{t('collSemanticSub', { c: system.semanticColors.length, t: system.textTokens.length })}</div>
           </div>
         </div>
-        <SuggestionPanel
-          t={t}
-          base={base}
-          suggestions={suggestions}
-          accepted={accepted}
-          onToggle={onToggleMerge}
-          onToggleAll={onToggleAllMerges}
-        />
-        <div className="row" style={{ marginBottom: 2 }}>
-          <span className="row-label">{t('hidePrimitivesLabel')}</span>
-          <Toggle checked={settings.hidePrimitives} onChange={(v) => set('hidePrimitives', v)} label={t('hidePrimitivesLabel')} />
-        </div>
-        <div className="row" style={{ marginBottom: 6 }}>
-          <span className="row-label">{t('applyToLayers')}</span>
-          <Toggle checked={settings.rebindLayers} onChange={(v) => set('rebindLayers', v)} label={t('applyToLayers')} />
-        </div>
+        {suggestions.length > 0 && (
+          <details className="merges-details" open={showMerges} onToggle={(e) => setShowMerges((e.target as HTMLDetailsElement).open)}>
+            <summary>
+              {t('mergeSuggestions')} · {mergesOn}/{suggestions.length}
+            </summary>
+            <SuggestionPanel embedded t={t} base={base} suggestions={suggestions} accepted={accepted} onToggle={onToggleMerge} onToggleAll={onToggleAllMerges} />
+          </details>
+        )}
         {busy && (
           <div style={{ marginBottom: 10 }}>
             <ProgressBar />
@@ -1235,6 +1268,28 @@ function Refine(props: {
             ))}
           </>
         )}
+
+        <div className="apply-zone">
+          <Section>{t('applyTitle')}</Section>
+          <div className="row" style={{ marginBottom: 2 }}>
+            <span className="row-label">{t('hidePrimitivesLabel')}</span>
+            <Toggle checked={settings.hidePrimitives} onChange={(v) => set('hidePrimitives', v)} label={t('hidePrimitivesLabel')} />
+          </div>
+          <div className="row" style={{ marginBottom: 8 }}>
+            <span className="row-label">{t('applyToLayers')}</span>
+            <Toggle checked={settings.rebindLayers} onChange={(v) => set('rebindLayers', v)} label={t('applyToLayers')} />
+          </div>
+          <div className="stat" style={{ borderBottom: 'none', padding: '2px 0' }}>
+            <span className="k">{t('willCreate')}</span>
+            <span className="v">{t('createCounts', { v: finalSystem.colorPrimitives.length, s: finalSystem.semanticColors.length, x: finalSystem.textTokens.length })}</span>
+          </div>
+          {settings.rebindLayers && (
+            <div className="stat" style={{ borderBottom: 'none', padding: '2px 0' }}>
+              <span className="k">{t('willRebind')}</span>
+              <span className="v">{preview ? t('rebindCounts', { c: preview.rebindColors, t: preview.rebindText, s: preview.styles }) : '…'}</span>
+            </div>
+          )}
+        </div>
       </div>
       <div className="footer">
         <button className="btn-ghost" onClick={onBack} aria-label={t('back')}>

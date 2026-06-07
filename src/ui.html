@@ -578,6 +578,71 @@
       }
 
       /* color ramps */
+      /* key-color slots (Review) */
+      .keyslots {
+        display: flex;
+        gap: 6px;
+        margin-bottom: 6px;
+      }
+      .keyslot {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        padding: 7px 6px;
+        background: var(--input);
+        border: 1px solid var(--border);
+        border-radius: var(--r-sm);
+        color: var(--muted);
+        font-size: 11px;
+        cursor: pointer;
+      }
+      .keyslot:hover {
+        border-color: var(--border-strong);
+      }
+      .keyslot.active {
+        border-color: var(--accent);
+        color: var(--text);
+      }
+      .keyslot .dot {
+        width: 12px;
+        height: 12px;
+      }
+      /* inline AI panel (Review) */
+      .ai-panel {
+        margin-top: var(--s3);
+        padding-top: var(--s3);
+        border-top: 1px solid var(--border);
+      }
+      /* apply zone (Refine) */
+      .apply-zone {
+        margin-top: var(--s3);
+        padding: 10px;
+        background: var(--input);
+        border: 1px solid var(--border);
+        border-radius: var(--r-sm);
+      }
+      /* collapsible merge suggestions (Refine) */
+      .merges-details {
+        margin-bottom: 6px;
+      }
+      .merges-details > summary {
+        cursor: pointer;
+        list-style: none;
+        font-size: 11px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--muted);
+        padding: 8px 0;
+      }
+      .merges-details > summary::-webkit-details-marker {
+        display: none;
+      }
+      .merges-details[open] > summary {
+        color: var(--text);
+      }
       .ramp {
         margin-bottom: var(--s3);
       }

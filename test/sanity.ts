@@ -291,16 +291,25 @@ const inv: Inventory = {
     colors: [
       { id: 'b0', hex: '#2d6cdf', opacity: 1, usage: { fill: 20, stroke: 0, text: 0 }, samples: [] }, // most-used → auto brand
       { id: 'b1', hex: '#ffaa00', opacity: 1, usage: { fill: 3, stroke: 0, text: 0 }, samples: [] }, // the real brand
+      { id: 'b2', hex: '#ffffff', opacity: 1, usage: { fill: 30, stroke: 0, text: 0 }, samples: [] }, // background
     ],
     type: [],
   }
   const gB = await clusterAll(invBrand)
   const autoBrand = buildHeuristicSystem(invBrand, gB).semanticColors.find((s) => s.name === 'brand/primary')
-  const picked = buildHeuristicSystem(invBrand, gB, '#ffaa00')
+  const picked = buildHeuristicSystem(invBrand, gB, { brand: '#ffaa00' })
   const pickedBrand = picked.semanticColors.find((s) => s.name === 'brand/primary')
   const amberPrim = picked.colorPrimitives.find((p) => p.value === '#ffaa00')
   check('brand pick sets brand/primary to the chosen color', !!pickedBrand && !!amberPrim && pickedBrand.alias === amberPrim.name)
   check('brand pick overrides the auto guess', !!autoBrand && !!pickedBrand && autoBrand.alias !== pickedBrand.alias)
+  // background + text key colors also override
+  const keyed = buildHeuristicSystem(invBrand, gB, { background: '#ffffff', text: '#2d6cdf' })
+  check('background key color sets background/canvas', !!keyed.semanticColors.find((s) => s.name === 'background/canvas'))
+  check('text key color sets text/default to the chosen color', (() => {
+    const td = keyed.semanticColors.find((s) => s.name === 'text/default')
+    const prim = keyed.colorPrimitives.find((p) => p.value === '#2d6cdf')
+    return !!td && !!prim && td.alias === prim.name
+  })())
 
   // --- review-pass bug fixes ---------------------------------------------------
   const badSize = parseSystem('{"colorPrimitives":[],"semanticColors":[],"fontFamilies":[{"key":"sans","value":"Inter"}],"fontWeights":[{"key":"regular","value":"Regular"}],"fontSizes":[{"key":"md","value":"big"}],"textTokens":[{"name":"body/md","familyKey":"sans","weightKey":"regular","sizeKey":"md"}]}')

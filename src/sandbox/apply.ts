@@ -3,7 +3,7 @@
 //   "Semantic"   — color aliases + paint styles + text styles bound to the axes
 
 import { deltaE2000 } from '../core/color'
-import type { ApplyOptions, DesignSystem, ApplyResult, TextToken } from '../shared/types'
+import type { ApplyOptions, DesignSystem, ApplyResult, PreviewResult, TextToken } from '../shared/types'
 
 function hexToRgba(hex: string): RGBA {
   const clean = hex.replace('#', '')
@@ -258,6 +258,57 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
     await rebindLayers(system, colorVars, semByPrimitive, tokenStyles, options?.mergeDeltaE ?? 2, !!options?.rebindAllPages, result)
   }
 
+  return result
+}
+
+/** Read-only dry run for the Apply preview: counts what rebinding WOULD change
+ *  without creating variables or writing anything. Mirrors rebindLayers'
+ *  matching (hex+alpha, paint-style detection, writable-paint guard, same-family
+ *  text), so the numbers reflect the real apply. */
+export async function previewLayers(system: DesignSystem, options?: ApplyOptions): Promise<PreviewResult> {
+  const result: PreviewResult = { rebindColors: 0, rebindText: 0, styles: 0 }
+  if (!(options?.rebindLayers ?? true)) return result
+
+  const prims = system.colorPrimitives.map((p) => ({
+    hex: p.value,
+    alpha: p.value.length >= 9 ? parseInt(p.value.slice(7, 9), 16) / 255 : 1,
+  }))
+  const threshold = Math.max(options?.mergeDeltaE ?? 2, 1) + 0.5
+  const families = new Set(system.textTokens.map((t) => t.fontFamily))
+  const hasText = families.size > 0
+  const matches = (hex: string, alpha: number) =>
+    prims.some((p) => Math.abs(p.alpha - alpha) <= 0.04 && deltaE2000(hex, p.hex) <= threshold)
+  const styleIds = new Set<string>()
+
+  const countPaints = (paints: readonly Paint[], sid: string | null) => {
+    if (sid) {
+      if (paints.some((p) => p.type === 'SOLID' && p.visible !== false && matches(rgbToHex(p.color), p.opacity ?? 1))) styleIds.add(sid)
+      return
+    }
+    if (paints.some((p) => !WRITABLE_PAINTS.has(p.type))) return // real rebind skips these nodes
+    for (const p of paints) {
+      if (p.type === 'SOLID' && p.visible !== false && !p.boundVariables?.color && matches(rgbToHex(p.color), p.opacity ?? 1)) result.rebindColors++
+    }
+  }
+
+  const pages = options?.rebindAllPages ? figma.root.children : [figma.currentPage]
+  for (const page of pages) {
+    if (options?.rebindAllPages) await page.loadAsync()
+    for (const node of page.findAll(() => true)) {
+      if ('fills' in node && Array.isArray((node as GeometryMixin).fills)) {
+        countPaints((node as GeometryMixin).fills as readonly Paint[], styleIdOf((node as GeometryMixin).fillStyleId))
+      }
+      if ('strokes' in node && Array.isArray((node as GeometryMixin).strokes)) {
+        countPaints((node as GeometryMixin).strokes as readonly Paint[], styleIdOf((node as GeometryMixin).strokeStyleId))
+      }
+      if (hasText && node.type === 'TEXT') {
+        for (const seg of node.getStyledTextSegments(['fontName'])) {
+          if (families.has(seg.fontName.family)) result.rebindText++
+        }
+      }
+    }
+  }
+  result.styles = styleIds.size
   return result
 }
 
