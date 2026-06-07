@@ -3,6 +3,20 @@
   "version": "0.1.0",
   "private": true,
   "description": "Figma plugin that extracts a page's colors and typography into a ready-to-use design system (variables + styles) with AI.",
+  "license": "MIT",
+  "author": "Piwqust",
+  "keywords": [
+    "figma",
+    "figma-plugin",
+    "design-system",
+    "design-tokens",
+    "variables",
+    "dtcg"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Piwqust/lintsense.git"
+  },
   "scripts": {
     "build": "node build.mjs",
     "watch": "node build.mjs --watch",
