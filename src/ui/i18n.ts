@@ -46,6 +46,8 @@ const dict = {
   byPage: { en: 'By page', ru: 'По страницам' },
   pageRow: { en: '{c} colors · {t} text', ru: 'цветов {c} · текста {t}' },
   colors: { en: 'Colors', ru: 'Цвета' },
+  brandHint: { en: 'Tap a color to mark it as your brand (optional).', ru: 'Нажмите на цвет, чтобы отметить его как фирменный (необязательно).' },
+  brandSet: { en: 'Brand color: {hex} · tap again to clear', ru: 'Фирменный цвет: {hex} · нажмите ещё раз, чтобы снять' },
   typography: { en: 'Typography', ru: 'Типографика' },
   merges: { en: 'Suggested merges', ru: 'Предлагаемые слияния' },
   acceptAll: { en: 'All', ru: 'Все' },

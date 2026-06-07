@@ -186,7 +186,7 @@ function isItalic(style: string): boolean {
 
 // --- main -------------------------------------------------------------------
 
-export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: MergeGroup[]): DesignSystem {
+export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: MergeGroup[], brandHex?: string): DesignSystem {
   const colorById = new Map(inventory.colors.map((c) => [c.id, c]))
 
   // 1. fold accepted color merges into representatives
@@ -214,9 +214,10 @@ export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: Merge
     const family = colorFamily(rep.hex)
     const step = lightnessStep(rep.hex, family === 'neutral')
     const pct = Math.round(rep.opacity * 100)
-    // A non-opaque color keeps its hue/step and gains an /a{pct} segment + an
-    // 8-digit value, so opacity variants are distinct, valid tokens.
-    const name = pct < 100 ? uniqueName(`${family}/${step}/a${pct}`, usedColorNames) : colorName(family, step, usedColorNames)
+    // A non-opaque color keeps its hue/step and gains a "-a{pct}" suffix + an
+    // 8-digit value, so opacity variants are distinct tokens that sit as SIBLINGS
+    // of the opaque step (not nested under it, which would break DTCG export).
+    const name = pct < 100 ? uniqueName(`${family}/${step}-a${pct}`, usedColorNames) : colorName(family, step, usedColorNames)
     const value = pct < 100 ? rep.hex + Math.round(rep.opacity * 255).toString(16).padStart(2, '0') : rep.hex
     colorPrimitives.push({ name, value, fromIds: members })
     primitiveOfRep.set(repId, name)
@@ -248,11 +249,15 @@ export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: Merge
   addRole('border/default', topBy(neutrals.filter((c) => light(c) >= 0.7 && light(c) < 0.9), (c) => c.usage.stroke))
   addRole('border/subtle', topBy(neutrals.filter((c) => light(c) >= 0.85), (c) => c.usage.stroke))
 
-  // Brand = the most-prominent chromatic color overall. Score by TOTAL usage
-  // (fill + stroke + text), not fills alone: brand accents commonly appear as
-  // borders, icons, and links too, and a fill-only score missed those.
+  // Brand: if the user picked one in Review, honor it (nearest extracted color);
+  // otherwise guess the most-prominent chromatic color by TOTAL usage (fill +
+  // stroke + text), since brand accents also appear as borders/icons/links.
   const chromatic = inventory.colors.filter((c) => !isNeutral(c))
-  addRole('brand/primary', topBy(chromatic, colorTotal))
+  const brandPick =
+    brandHex && inventory.colors.length
+      ? inventory.colors.reduce((best, c) => (deltaE2000(c.hex, brandHex) < deltaE2000(best.hex, brandHex) ? c : best))
+      : topBy(chromatic, colorTotal)
+  addRole('brand/primary', brandPick)
   addRole('feedback/danger', topBy(chromatic.filter((c) => colorFamily(c.hex) === 'red'), colorTotal))
   addRole('feedback/success', topBy(chromatic.filter((c) => colorFamily(c.hex) === 'green'), colorTotal))
   addRole('feedback/warning', topBy(chromatic.filter((c) => ['amber', 'orange', 'yellow'].includes(colorFamily(c.hex))), colorTotal))

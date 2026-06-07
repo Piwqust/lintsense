@@ -134,6 +134,13 @@ const inv: Inventory = {
   const dtcgObj = JSON.parse(dtcg)
   check('DTCG has primitive + semantic groups', !!dtcgObj.primitive && !!dtcgObj.semantic)
   check('DTCG semantic colors use aliases', JSON.stringify(dtcgObj.semantic).includes('{primitive.color.'))
+  // prefix collision (a name is a path-prefix of another) must not drop a token
+  const collide = JSON.stringify(
+    JSON.parse(
+      toDTCG({ colorPrimitives: [{ name: 'blue', value: '#0000ff', fromIds: [] }, { name: 'blue/500', value: '#2d6cdf', fromIds: [] }], semanticColors: [], fontFamilies: [], fontWeights: [], fontSizes: [], textTokens: [] }),
+    ),
+  )
+  check('DTCG keeps both tokens on a prefix collision', collide.includes('#0000ff') && collide.includes('#2d6cdf'))
 
   // --- WCAG contrast (new) ---
   check('contrast black/white = 21', approx(contrastRatio('#000000', '#ffffff'), 21, 0.1))
@@ -269,7 +276,7 @@ const inv: Inventory = {
   check('opacity variants are not merged', !gOp.some((g) => g.kind === 'color'))
   const sysOp = buildHeuristicSystem(invOp, gOp)
   check('opacity variants yield two primitives', sysOp.colorPrimitives.length === 2)
-  check('alpha primitive gets /a{pct} name + 8-digit value', sysOp.colorPrimitives.some((p) => /\/a60$/.test(p.name) && /^#[0-9a-f]{8}$/i.test(p.value)))
+  check('alpha primitive gets -a{pct} sibling name + 8-digit value', sysOp.colorPrimitives.some((p) => /-a60$/.test(p.name) && /^#[0-9a-f]{8}$/i.test(p.value)))
   check('opaque primitive keeps 6-digit value', sysOp.colorPrimitives.some((p) => p.value === '#060606'))
   const alpha8 = parseSystem('{"colorPrimitives":[{"name":"neutral/1000/a60","value":"#06060699","fromIds":["c0"]}],"semanticColors":[],"fontFamilies":[],"fontWeights":[],"fontSizes":[],"textTokens":[]}')
   check('parser accepts #rrggbbaa value', alpha8.ok)
@@ -277,6 +284,30 @@ const inv: Inventory = {
   // --- C. a semantic role for every color --------------------------------------
   const aliasedOp = new Set(sysOp.semanticColors.map((s) => s.alias))
   check('every primitive has a semantic alias (full coverage)', sysOp.colorPrimitives.every((p) => aliasedOp.has(p.name)))
+
+  // --- user-specified brand color overrides auto-detection ---------------------
+  const invBrand: Inventory = {
+    meta: { pageName: 'Brand', nodesScanned: 2, scope: 'page' },
+    colors: [
+      { id: 'b0', hex: '#2d6cdf', opacity: 1, usage: { fill: 20, stroke: 0, text: 0 }, samples: [] }, // most-used → auto brand
+      { id: 'b1', hex: '#ffaa00', opacity: 1, usage: { fill: 3, stroke: 0, text: 0 }, samples: [] }, // the real brand
+    ],
+    type: [],
+  }
+  const gB = await clusterAll(invBrand)
+  const autoBrand = buildHeuristicSystem(invBrand, gB).semanticColors.find((s) => s.name === 'brand/primary')
+  const picked = buildHeuristicSystem(invBrand, gB, '#ffaa00')
+  const pickedBrand = picked.semanticColors.find((s) => s.name === 'brand/primary')
+  const amberPrim = picked.colorPrimitives.find((p) => p.value === '#ffaa00')
+  check('brand pick sets brand/primary to the chosen color', !!pickedBrand && !!amberPrim && pickedBrand.alias === amberPrim.name)
+  check('brand pick overrides the auto guess', !!autoBrand && !!pickedBrand && autoBrand.alias !== pickedBrand.alias)
+
+  // --- review-pass bug fixes ---------------------------------------------------
+  const badSize = parseSystem('{"colorPrimitives":[],"semanticColors":[],"fontFamilies":[{"key":"sans","value":"Inter"}],"fontWeights":[{"key":"regular","value":"Regular"}],"fontSizes":[{"key":"md","value":"big"}],"textTokens":[{"name":"body/md","familyKey":"sans","weightKey":"regular","sizeKey":"md"}]}')
+  check('rejects non-numeric font size', !badSize.ok)
+  const dupIssues = validateSystem({ colorPrimitives: [{ name: 'x/1', value: '#000000', fromIds: [] }, { name: 'x/1', value: '#111111', fromIds: [] }], semanticColors: [], fontFamilies: [], fontWeights: [], fontSizes: [], textTokens: [] })
+  const dupIdx = dupIssues.filter((i) => i.kind === 'duplicate' && i.scope === 'primitive').map((i) => i.index).sort()
+  check('duplicate name flags BOTH rows', dupIdx.length === 2 && dupIdx[0] === 0 && dupIdx[1] === 1)
 
   console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
   process.exit(failed === 0 ? 0 : 1)

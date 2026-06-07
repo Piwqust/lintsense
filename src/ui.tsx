@@ -134,6 +134,9 @@ function App() {
   const [inventory, setInventory] = useState<Inventory | null>(null)
   const [groups, setGroups] = useState<MergeGroup[]>([])
   const [accepted, setAccepted] = useState<Record<string, boolean>>({})
+  // The color the user marked as their brand in Review (a RawColor id), so brand
+  // detection isn't left to guessing. Flows into both generation paths.
+  const [brandColorId, setBrandColorId] = useState<string | null>(null)
   const [system, setSystem] = useState<DesignSystem | null>(null)
   // Curation state for the generated system: which merge suggestions are applied,
   // and a name-keyed rename overlay applied AFTER merges (so toggling a merge
@@ -236,10 +239,14 @@ function App() {
     setError(null)
     post({ type: 'scan', scope })
   }
+  const brandHex = useMemo(
+    () => (brandColorId && inventory ? inventory.colors.find((c) => c.id === brandColorId)?.hex : undefined),
+    [brandColorId, inventory],
+  )
   function generate(useAI: boolean) {
     if (!inventory) return
     if (useAI) return setStage('generate')
-    finalize(buildHeuristicSystem(inventory, acceptedGroups))
+    finalize(buildHeuristicSystem(inventory, acceptedGroups, brandHex))
   }
   function finalize(s: DesignSystem) {
     // The AI prompt omits line-height/letter-spacing/case/decoration to save
@@ -277,6 +284,7 @@ function App() {
     setStage('scan')
     setInventory(null)
     setGroups([])
+    setBrandColorId(null)
     setSystem(null)
     setMergeAccepted({})
     setRenames({ prim: {}, sem: {}, text: {} })
@@ -345,6 +353,8 @@ function App() {
                 onToggle={(id) => setAccepted((a) => ({ ...a, [id]: !a[id] }))}
                 onAcceptAll={(v) => setAccepted(Object.fromEntries(groups.map((g) => [g.id, v])))}
                 acceptedGroups={acceptedGroups}
+                brandColorId={brandColorId}
+                onPickBrand={(id) => setBrandColorId((cur) => (cur === id ? null : id))}
                 onGenerate={generate}
               />
             )}
@@ -355,6 +365,7 @@ function App() {
                 groups={acceptedGroups}
                 provider={settings.provider}
                 setProvider={(p) => set('provider', p)}
+                brandHex={brandHex}
                 onBack={() => setStage('review')}
                 onParsed={finalize}
               />
@@ -574,11 +585,14 @@ function Review(props: {
   accepted: Record<string, boolean>
   semantic: boolean
   acceptedGroups: MergeGroup[]
+  brandColorId: string | null
+  onPickBrand: (id: string) => void
   onToggle: (id: string) => void
   onAcceptAll: (v: boolean) => void
   onGenerate: (useAI: boolean) => void
 }) {
-  const { t, inventory, groups, accepted, semantic, acceptedGroups, onToggle, onAcceptAll, onGenerate } = props
+  const { t, inventory, groups, accepted, semantic, acceptedGroups, brandColorId, onPickBrand, onToggle, onAcceptAll, onGenerate } = props
+  const brandHex = brandColorId ? inventory.colors.find((c) => c.id === brandColorId)?.hex : undefined
   const colorById = useMemo(() => new Map(inventory.colors.map((c) => [c.id, c])), [inventory])
   const typeById = useMemo(() => new Map(inventory.type.map((tk) => [tk.id, tk])), [inventory])
   const hueGroups = useMemo(() => groupByHue(inventory.colors), [inventory])
@@ -644,8 +658,17 @@ function Review(props: {
             <Section>
               {t('colors')} · {inventory.colors.length}
             </Section>
+            <p className="hint" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
+              {brandHex ? (
+                <>
+                  <span className="dot" style={{ background: brandHex }} /> {t('brandSet', { hex: brandHex })}
+                </>
+              ) : (
+                t('brandHint')
+              )}
+            </p>
             {hueGroups.map((g) => (
-              <Ramp key={g.family} family={g.family} members={g.members} />
+              <Ramp key={g.family} family={g.family} members={g.members} onPick={onPickBrand} selectedId={brandColorId ?? undefined} />
             ))}
           </>
         )}
@@ -731,6 +754,13 @@ function MergeCard({
   typeById: Map<string, Inventory['type'][number]>
   onToggle: () => void
 }) {
+  // The survivor is the most-USED member (what the heuristic keeps), not
+  // members[0] — type members are sorted by size, so [0] is the largest, which
+  // would preview the wrong "after" size.
+  const survivorId =
+    group.kind === 'type'
+      ? group.members.reduce((b, id) => ((typeById.get(id)?.usage ?? 0) > (typeById.get(b)?.usage ?? 0) ? id : b), group.members[0])
+      : group.members[0]
   return (
     <div className={`merge-card ${on ? 'on' : 'off'}`}>
       <div style={{ flex: 1, minWidth: 0 }}>
@@ -752,9 +782,9 @@ function MergeCard({
           </span>
           <span className="merge-arrow">→</span>
           {group.kind === 'color' ? (
-            <span className="dot" style={{ background: colorById.get(group.members[0])?.hex }} />
+            <span className="dot" style={{ background: colorById.get(survivorId)?.hex }} />
           ) : (
-            <span className="chip">{typeById.get(group.members[0]) ? `${Math.round(typeById.get(group.members[0])!.fontSize)}px` : '1'}</span>
+            <span className="chip">{typeById.get(survivorId) ? `${Math.round(typeById.get(survivorId)!.fontSize)}px` : '1'}</span>
           )}
         </div>
         <div className="merge-reason">{group.reason}</div>
@@ -782,11 +812,12 @@ function Generate(props: {
   groups: MergeGroup[]
   provider: PluginSettings['provider']
   setProvider: (p: PluginSettings['provider']) => void
+  brandHex?: string
   onBack: () => void
   onParsed: (s: DesignSystem) => void
 }) {
-  const { t, inventory, groups, provider, setProvider, onBack, onParsed } = props
-  const prompt = useMemo(() => buildPrompt(inventory, groups), [inventory, groups])
+  const { t, inventory, groups, provider, setProvider, brandHex, onBack, onParsed } = props
+  const prompt = useMemo(() => buildPrompt(inventory, groups, brandHex), [inventory, groups, brandHex])
   const [response, setResponse] = useState('')
   const [showPrompt, setShowPrompt] = useState(false)
   const [copied, setCopied] = useState(false)

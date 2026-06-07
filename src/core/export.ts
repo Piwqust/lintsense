@@ -10,10 +10,25 @@ function setPath(root: TokenNode, path: string[], leaf: TokenNode): void {
   let node: TokenNode = root
   for (let i = 0; i < path.length - 1; i++) {
     const key = path[i]
-    if (typeof node[key] !== 'object' || node[key] === null) node[key] = {}
+    const next = node[key]
+    // An ancestor segment is already a leaf token (has $value) — we can't nest a
+    // child under it without corrupting it. Emit this token under a flat,
+    // slash-bearing key so nothing is lost (DTCG can't model a token that is also
+    // a group). Same fallback below when the target key already holds a group.
+    if (next !== undefined && (typeof next !== 'object' || next === null || '$value' in next)) {
+      root[path.join('/')] = leaf
+      return
+    }
+    if (next === undefined) node[key] = {}
     node = node[key] as TokenNode
   }
-  node[path[path.length - 1]] = leaf
+  const last = path[path.length - 1]
+  const existing = node[last]
+  if (existing && typeof existing === 'object' && !('$value' in (existing as TokenNode))) {
+    root[path.join('/')] = leaf
+    return
+  }
+  node[last] = leaf
 }
 
 function lineHeightToString(lh: LineHeight): string {

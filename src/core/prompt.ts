@@ -3,7 +3,7 @@
 
 import type { DesignSystem, Inventory, MergeGroup, MergeSuggestion, TextToken } from '../shared/types'
 
-export function buildPrompt(inventory: Inventory, groups: MergeGroup[]): string {
+export function buildPrompt(inventory: Inventory, groups: MergeGroup[], brandHex?: string): string {
   // Compact, columnar inventory: declaring columns once and using one row per
   // item (instead of repeating JSON keys per object) cuts input tokens ~30-60%
   // on these uniform arrays. We also drop fields the model doesn't need:
@@ -20,11 +20,14 @@ export function buildPrompt(inventory: Inventory, groups: MergeGroup[]): string 
     .map((t) => `${t.id} | ${t.fontFamily} | ${t.fontStyle} | ${Math.round(t.fontSize * 100) / 100} | ${t.usage}${ctx(t.contexts)}`)
     .join('\n')
   const merges = groups.length ? groups.map((g) => `${g.id} ${g.kind} ${g.members.join(',')}`).join('\n') : '(none)'
+  // The user can designate the brand color in Review; when set, it overrides the
+  // model's own guess so brand/primary is always the color they intended.
+  const brandLine = brandHex ? `\n\nBRAND COLOR (authoritative): ${brandHex} — the primitive closest to this MUST be aliased as brand/primary.` : ''
 
   return `You are a design-systems expert. Turn this page inventory into a clean two-tier design system. Output ONLY minified JSON — no markdown fences, no comments, no trailing commas.
 
 STRUCTURE (two collections)
-- colorPrimitives: tier-1 raw colors. Name = family + Tailwind step: family in {neutral,red,orange,amber,yellow,green,teal,blue,indigo,violet,pink}; step in {50,100,200,300,400,500,600,700,800,900,950} (neutral may also use 0=white, 1000=black). Consolidate near-duplicates; list every source id in fromIds. For a color used at less than 100% opacity, give it an 8-digit #rrggbbaa value and append "/a{pct}" to the name (e.g. neutral/1000/a60) — keep opacity variants as SEPARATE primitives.
+- colorPrimitives: tier-1 raw colors. Name = family + Tailwind step: family in {neutral,red,orange,amber,yellow,green,teal,blue,indigo,violet,pink}; step in {50,100,200,300,400,500,600,700,800,900,950} (neutral may also use 0=white, 1000=black). Consolidate near-duplicates; list every source id in fromIds. For a color used at less than 100% opacity, give it an 8-digit #rrggbbaa value and a "-a{pct}" suffix on the step (e.g. neutral/1000-a60, a sibling of neutral/1000 — never nested under it) — keep opacity variants as SEPARATE primitives.
 - semanticColors: tier-2 aliases pointing at a primitive by name. Name by ROLE: background/{canvas,subtle,inverse}, surface/{default,raised}, text/{default,muted,on-brand,on-inverse}, border/{default,subtle}, brand/{primary,...}, feedback/{success,warning,danger,info}, icon/{default,muted}. Give EVERY colorPrimitive at least one semantic alias so the published layer is complete — when a color has no standard role, use a descriptive group (accent/*, decorative/*, palette/*).
 
 TYPOGRAPHY (axes are primitives, never baked into names)
@@ -45,7 +48,7 @@ Be THOROUGH: scan every color and every text style and propose every reasonable 
 - kind "size": two+ textToken NAMES that share the SAME font family AND the SAME weight and serve the same role at nearby sizes (e.g. body at 14px, 15px and 16px → one). into = the token to keep. A size merge MUST NEVER change a font — only group tokens whose family and weight are identical.
 - kind "role": two+ semanticColor NAMES that are redundant (e.g. border/subtle ≈ border/default). into = the role to keep.
 - rationale: one short sentence saying WHY. tier: "recommended" when confident it improves the system, otherwise "optional".
-- Reference ONLY names you defined above. NEVER propose merging across font family, weight, or italic — those are distinct styles, not duplicates.
+- Reference ONLY names you defined above. NEVER propose merging across font family, weight, or italic — those are distinct styles, not duplicates.${brandLine}
 
 INVENTORY
 COLORS (columns: id hex fillCount strokeCount textCount | context)
@@ -118,6 +121,9 @@ function validate(data: unknown): ParseResult {
   const familyByKey = new Map(fontFamilies.map((f) => [String(f.key), String(f.value)]))
   const weightByKey = new Map(fontWeights.map((w) => [String(w.key), String(w.value)]))
   const sizeByKey = new Map(fontSizes.map((s) => [String(s.key), Number(s.value)]))
+  fontSizes.forEach((s, i) => {
+    if (!Number.isFinite(Number(s.value))) errors.push(`fontSizes[${i}].value must be a number.`)
+  })
 
   textTokens.forEach((t, i) => {
     if (typeof t.name !== 'string') errors.push(`textTokens[${i}].name must be a string.`)

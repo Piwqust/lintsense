@@ -28,13 +28,20 @@ export interface NameIssue {
 
 function checkScope(scope: IssueScope, names: string[], out: NameIssue[]): void {
   const seen = new Map<string, number>()
+  const firstFlagged = new Set<number>()
   names.forEach((name, index) => {
     const problem = validateTokenName(name)
     if (problem) out.push({ scope, index, kind: problem as IssueKind })
     const norm = name.trim().toLowerCase()
     const prev = seen.get(norm)
-    if (prev !== undefined) out.push({ scope, index, kind: 'duplicate' })
-    else seen.set(norm, index)
+    if (prev !== undefined) {
+      out.push({ scope, index, kind: 'duplicate' })
+      // also flag the FIRST occurrence (once), so both rows of a clash light up
+      if (!firstFlagged.has(prev)) {
+        out.push({ scope, index: prev, kind: 'duplicate' })
+        firstFlagged.add(prev)
+      }
+    } else seen.set(norm, index)
   })
 }
 
