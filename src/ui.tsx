@@ -5,6 +5,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { ANTHROPIC_MODELS, DEFAULT_ANTHROPIC_MODEL, type LiveProvider } from './core/ai'
 import { clusterAll } from './core/cluster'
 import { contrastRatio } from './core/color'
 import { estimateResult } from './core/estimate'
@@ -16,6 +17,7 @@ import { buildPrompt, parseSystem } from './core/prompt'
 import { reconcileText } from './core/reconcile'
 import { groupByHue, groupPrimitives } from './core/ramp'
 import { validateSystem } from './core/validate'
+import { generateSystem } from './ui/aiClient'
 import type { PluginToUI, UIToPlugin } from './shared/messages'
 import type { ApplyResult, DesignSystem, Inventory, KeyColors, MergeGroup, MergeSuggestion, PluginSettings, PreviewResult, ScanScope } from './shared/types'
 import {
@@ -88,6 +90,7 @@ const DEFAULTS: PluginSettings = {
   provider: 'copy-paste',
   apiKey: '',
   model: '',
+  baseUrl: 'http://localhost:11434',
   temp: '0.5',
   devMode: false,
   locale: 'en',
@@ -437,10 +440,9 @@ function App() {
                 t={t}
                 inventory={inventory}
                 groups={acceptedGroups}
-                provider={settings.provider}
-                setProvider={(p) => set('provider', p)}
+                settings={settings}
+                set={set}
                 keyHexes={keyHexes}
-                customRules={settings.customRules}
                 onBack={() => setStage('review')}
                 onParsed={finalize}
               />
@@ -888,34 +890,51 @@ function MergeCard({
 
 const PROVIDERS: { value: PluginSettings['provider']; live: boolean }[] = [
   { value: 'copy-paste', live: true },
-  { value: 'anthropic', live: false },
+  { value: 'anthropic', live: true },
+  { value: 'local', live: true },
   { value: 'openai', live: false },
   { value: 'cerebras', live: false },
-  { value: 'local', live: false },
 ]
 
-// --- 3. Generate (AI copy-paste) — its own step, reached from Review ---------
+// --- 3. Generate (AI) — its own step, reached from Review --------------------
+// Three modes by provider: copy-paste (build prompt, paste reply), api (live
+// round-trip to Anthropic or a local/OpenAI-compatible server), or soon (gated).
 function Generate(props: {
   t: Translator
   inventory: Inventory
   groups: MergeGroup[]
-  provider: PluginSettings['provider']
-  setProvider: (p: PluginSettings['provider']) => void
+  settings: PluginSettings
+  set: <K extends keyof PluginSettings>(k: K, v: PluginSettings[K]) => void
   keyHexes: KeyColors
-  customRules: string
   onBack: () => void
   onParsed: (s: DesignSystem) => void
 }) {
-  const { t, inventory, groups, provider, setProvider, keyHexes, customRules, onBack, onParsed } = props
-  const prompt = useMemo(() => buildPrompt(inventory, groups, keyHexes, customRules), [inventory, groups, keyHexes, customRules])
+  const { t, inventory, groups, settings, set, keyHexes, onBack, onParsed } = props
+  const provider = settings.provider
+  const setProvider = (p: PluginSettings['provider']) => set('provider', p)
+  const prompt = useMemo(() => buildPrompt(inventory, groups, keyHexes, settings.customRules), [inventory, groups, keyHexes, settings.customRules])
   const [response, setResponse] = useState('')
   const [showPrompt, setShowPrompt] = useState(false)
   const [copied, setCopied] = useState(false)
+  // Live-API call state (anthropic / local).
+  const [genBusy, setGenBusy] = useState(false)
+  const [genError, setGenError] = useState<string | null>(null)
 
-  // Live validation: parse on every keystroke so the user sees green/red before
-  // committing, instead of a post-hoc error dump.
+  // Live validation of a pasted reply: parse on every keystroke (copy-paste mode).
   const parsed = useMemo(() => (response.trim() ? parseSystem(response) : null), [response])
-  const isLive = provider === 'copy-paste'
+
+  const kind: 'paste' | 'api' | 'soon' = provider === 'copy-paste' ? 'paste' : provider === 'anthropic' || provider === 'local' ? 'api' : 'soon'
+  const liveProvider = provider as LiveProvider // valid only when kind === 'api'
+  const anthropicModel = (ANTHROPIC_MODELS as readonly string[]).includes(settings.model) ? settings.model : DEFAULT_ANTHROPIC_MODEL
+
+  async function runGenerate() {
+    setGenBusy(true)
+    setGenError(null)
+    const result = await generateSystem(liveProvider, prompt, settings)
+    setGenBusy(false)
+    if (result.ok) onParsed(result.system)
+    else setGenError(result.error)
+  }
 
   return (
     <>
@@ -937,7 +956,7 @@ function Generate(props: {
           ))}
         </div>
 
-        {isLive ? (
+        {kind === 'paste' && (
           <>
             <Section>{t('prompt')}</Section>
             <p className="hint" style={{ marginBottom: 8 }}>
@@ -960,13 +979,7 @@ function Generate(props: {
             {showPrompt && <Field rows={5} readOnly value={prompt} ariaLabel={t('prompt')} />}
 
             <Section>{t('response')}</Section>
-            <Field
-              rows={6}
-              value={response}
-              placeholder={t('pasteHere')}
-              ariaLabel={t('response')}
-              onChange={(v) => setResponse(v)}
-            />
+            <Field rows={6} value={response} placeholder={t('pasteHere')} ariaLabel={t('response')} onChange={(v) => setResponse(v)} />
             {parsed &&
               (parsed.ok ? (
                 <div className="validate ok">
@@ -991,7 +1004,48 @@ function Generate(props: {
               </>
             )}
           </>
-        ) : (
+        )}
+
+        {kind === 'api' && (
+          <>
+            {liveProvider === 'anthropic' ? (
+              <>
+                <Section>{t('apiKey')}</Section>
+                <Field password value={settings.apiKey} placeholder={t('apiKeyPlaceholder')} ariaLabel={t('apiKey')} onChange={(v) => set('apiKey', v)} />
+                <p className="hint" style={{ marginTop: 6 }}>{t('apiKeyHint')}</p>
+                <Section>{t('model')}</Section>
+                <Select options={ANTHROPIC_MODELS.map((m) => ({ value: m, label: m }))} value={anthropicModel} onChange={(v) => set('model', v)} />
+              </>
+            ) : (
+              <>
+                <Section>{t('baseUrl')}</Section>
+                <Field value={settings.baseUrl} placeholder="http://localhost:11434" ariaLabel={t('baseUrl')} onChange={(v) => set('baseUrl', v)} />
+                <p className="hint" style={{ marginTop: 6 }}>{t('baseUrlHint')}</p>
+                <Section>{t('model')}</Section>
+                <Field value={settings.model} placeholder={t('localModelPlaceholder')} ariaLabel={t('model')} onChange={(v) => set('model', v)} />
+                <Section>{t('apiKeyOptional')}</Section>
+                <Field password value={settings.apiKey} placeholder={t('apiKeyOptionalPlaceholder')} ariaLabel={t('apiKeyOptional')} onChange={(v) => set('apiKey', v)} />
+              </>
+            )}
+
+            <button className="btn-ghost" style={{ width: '100%', marginTop: 10 }} onClick={() => setShowPrompt((v) => !v)}>
+              {showPrompt ? t('hidePrompt') : t('viewPrompt')}
+            </button>
+            {showPrompt && <Field rows={5} readOnly value={prompt} ariaLabel={t('prompt')} />}
+
+            {genBusy && (
+              <div style={{ marginTop: 12 }}>
+                <ProgressBar />
+                <div className="hint" style={{ textAlign: 'center', marginTop: 8 }}>{t('generating')}</div>
+              </div>
+            )}
+            {genError && (
+              <div className="banner" style={{ marginTop: 10, textAlign: 'left' }}>{genError}</div>
+            )}
+          </>
+        )}
+
+        {kind === 'soon' && (
           <div className="empty" style={{ marginTop: 16 }}>
             <div className="hero-icon">
               <SparkIcon size={24} />
@@ -1005,15 +1059,15 @@ function Generate(props: {
         <button className="btn-ghost" onClick={onBack}>
           ← {t('back')}
         </button>
-        <button
-          className="btn-primary"
-          disabled={!isLive || !parsed || !parsed.ok}
-          onClick={() => {
-            if (parsed && parsed.ok) onParsed(parsed.system)
-          }}
-        >
-          {t('useSystem')}
-        </button>
+        {kind === 'api' ? (
+          <button className="btn-primary" disabled={genBusy} onClick={runGenerate}>
+            <SparkIcon size={12} /> {genBusy ? t('generating') : t('generate')}
+          </button>
+        ) : (
+          <button className="btn-primary" disabled={kind !== 'paste' || !parsed || !parsed.ok} onClick={() => parsed && parsed.ok && onParsed(parsed.system)}>
+            {t('useSystem')}
+          </button>
+        )}
       </div>
     </>
   )

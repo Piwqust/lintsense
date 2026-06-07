@@ -7,7 +7,8 @@
   "editorType": ["figma"],
   "documentAccess": "dynamic-page",
   "networkAccess": {
-    "allowedDomains": ["none"],
-    "reasoning": "v1 (copy-paste AI mode) makes no network requests. API/local backends in a later version will add their own domains here."
+    "allowedDomains": ["https://api.anthropic.com", "http://localhost:11434", "http://localhost:1234"],
+    "devAllowedDomains": ["http://localhost:11434", "http://localhost:1234"],
+    "reasoning": "Optional in-plugin AI generation (bring-your-own-key): the Anthropic API (api.anthropic.com) and local OpenAI-compatible servers (Ollama on :11434, LM Studio on :1234). All AI is opt-in; the copy-paste and Instant-draft paths make no network requests. Point the base URL at another CORS-enabled endpoint by editing this list."
   }
 }

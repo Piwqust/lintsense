@@ -1,4 +1,11 @@
 // Pure-logic sanity checks runnable in Node (no figma APIs touched).
+import {
+  buildAnthropicRequest,
+  buildOpenAICompatRequest,
+  extractAnthropicText,
+  extractOpenAIText,
+  openAICompatUrl,
+} from '../src/core/ai'
 import { contrastRatio, deltaE2000, hexToOklch } from '../src/core/color'
 import { clusterAll } from '../src/core/cluster'
 import { estimateResult } from '../src/core/estimate'
@@ -360,6 +367,43 @@ const inv: Inventory = {
   const dupIssues = validateSystem({ colorPrimitives: [{ name: 'x/1', value: '#000000', fromIds: [] }, { name: 'x/1', value: '#111111', fromIds: [] }], semanticColors: [], fontFamilies: [], fontWeights: [], fontSizes: [], textTokens: [] })
   const dupIdx = dupIssues.filter((i) => i.kind === 'duplicate' && i.scope === 'primitive').map((i) => i.index).sort()
   check('duplicate name flags BOTH rows', dupIdx.length === 2 && dupIdx[0] === 0 && dupIdx[1] === 1)
+
+  // --- live AI backends: pure request builders + response extractors ----------
+  const antReq = buildAnthropicRequest('PROMPT TEXT', { apiKey: 'sk-ant-test', model: 'claude-opus-4-8' })
+  check('anthropic request hits the messages endpoint', antReq.url === 'https://api.anthropic.com/v1/messages')
+  check('anthropic request sets the browser-access header', antReq.headers['anthropic-dangerous-direct-browser-access'] === 'true')
+  check('anthropic request sets x-api-key + version', antReq.headers['x-api-key'] === 'sk-ant-test' && antReq.headers['anthropic-version'] === '2023-06-01')
+  check('anthropic body carries model + prompt as the user turn', (() => {
+    const b = antReq.body as { model: string; messages: { role: string; content: string }[] }
+    return b.model === 'claude-opus-4-8' && b.messages[0].role === 'user' && b.messages[0].content === 'PROMPT TEXT'
+  })())
+  check('anthropic body sends no sampling params (removed on Opus 4.8)', (() => {
+    const b = antReq.body as Record<string, unknown>
+    return !('temperature' in b) && !('top_p' in b) && !('thinking' in b)
+  })())
+  check('anthropic model falls back to default when blank', (() => {
+    const b = buildAnthropicRequest('p', { apiKey: 'k' }).body as { model: string }
+    return b.model === 'claude-opus-4-8'
+  })())
+
+  check('openai-compat url appends /v1/chat/completions', openAICompatUrl('http://localhost:11434') === 'http://localhost:11434/v1/chat/completions')
+  check('openai-compat url tolerates a trailing /v1', openAICompatUrl('http://localhost:1234/v1/') === 'http://localhost:1234/v1/chat/completions')
+  const ocReq = buildOpenAICompatRequest('PROMPT', { baseUrl: 'http://localhost:11434', model: 'llama3.1' })
+  check('openai-compat targets the chat endpoint', ocReq.url === 'http://localhost:11434/v1/chat/completions')
+  check('openai-compat omits Authorization when no key', ocReq.headers['Authorization'] === undefined)
+  check('openai-compat adds Bearer when a key is given', (buildOpenAICompatRequest('p', { baseUrl: 'http://x', apiKey: 'k', model: 'm' }).headers['Authorization']) === 'Bearer k')
+  check('openai-compat body has system + user messages, no stream', (() => {
+    const b = ocReq.body as { model: string; stream: boolean; messages: { role: string }[] }
+    return b.model === 'llama3.1' && b.stream === false && b.messages[0].role === 'system' && b.messages[1].role === 'user'
+  })())
+
+  check('extractAnthropicText pulls the first text block', extractAnthropicText({ content: [{ type: 'text', text: '{"x":1}' }] }) === '{"x":1}')
+  check('extractAnthropicText returns null on an error body', extractAnthropicText({ type: 'error', error: { message: 'nope' } }) === null)
+  check('extractOpenAIText pulls choices[0].message.content', extractOpenAIText({ choices: [{ message: { content: '{"y":2}' } }] }) === '{"y":2}')
+  check('extractOpenAIText returns null on an empty/odd body', extractOpenAIText({ choices: [] }) === null)
+  // round-trip: a model reply (as the extractor would yield it) parses to a valid system
+  const aiText = extractOpenAIText({ choices: [{ message: { content: '{"colorPrimitives":[{"name":"blue/500","value":"#2d6cdf","fromIds":[]}],"semanticColors":[{"name":"brand/primary","alias":"blue/500"}],"fontFamilies":[],"fontWeights":[],"fontSizes":[],"textTokens":[]}' } }] })
+  check('extracted AI text round-trips through parseSystem', !!aiText && parseSystem(aiText).ok)
 
   console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
   process.exit(failed === 0 ? 0 : 1)

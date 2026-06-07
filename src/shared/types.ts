@@ -25,6 +25,8 @@ export interface PluginSettings {
   provider: 'copy-paste' | 'anthropic' | 'openai' | 'cerebras' | 'local'
   apiKey: string
   model: string
+  /** Base URL for the local / OpenAI-compatible backend (Ollama, LM Studio, …). */
+  baseUrl: string
   temp: string
   devMode: boolean
   locale: 'en' | 'ru'
