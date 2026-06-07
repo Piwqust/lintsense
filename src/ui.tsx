@@ -69,12 +69,13 @@ function copyText(text: string): void {
 
 const SAMPLE = 'The quick brown fox'
 
-type Stage = 'scan' | 'review' | 'refine' | 'done'
+type Stage = 'scan' | 'review' | 'generate' | 'refine' | 'done'
 type KeyRole = 'brand' | 'background' | 'text'
 const KEY_ROLES: KeyRole[] = ['brand', 'background', 'text']
-// Three rail nodes; `done` maps past the last so every step reads complete.
-// Generation (Instant draft or inline AI) happens within Review — no separate stage.
-const STAGE_INDEX: Record<Stage, number> = { scan: 0, review: 1, refine: 2, done: 3 }
+// Four rail nodes; `done` maps past the last so every step reads complete. The
+// Generate step hosts the AI prompt; Instant draft skips it straight to Refine
+// (so Generate then reads as done — the rail never lies).
+const STAGE_INDEX: Record<Stage, number> = { scan: 0, review: 1, generate: 2, refine: 3, done: 4 }
 
 const DEFAULTS: PluginSettings = {
   scale: 'tailwind',
@@ -324,7 +325,7 @@ function App() {
     post({ type: 'get-selection-count' })
   }
 
-  const railSteps = [t('stepScan'), t('stepReview'), t('stepRefine')]
+  const railSteps = [t('stepScan'), t('stepReview'), t('stepGenerate'), t('stepRefine')]
 
   return (
     <div className="app">
@@ -387,10 +388,19 @@ function App() {
                 activeRole={activeRole}
                 setActiveRole={setActiveRole}
                 onAssignColor={assignKeyColor}
+                onInstant={instantDraft}
+                onGenerateAI={() => setStage('generate')}
+              />
+            )}
+            {stage === 'generate' && inventory && (
+              <Generate
+                t={t}
+                inventory={inventory}
+                groups={acceptedGroups}
                 provider={settings.provider}
                 setProvider={(p) => set('provider', p)}
                 keyHexes={keyHexes}
-                onInstant={instantDraft}
+                onBack={() => setStage('review')}
                 onParsed={finalize}
               />
             )}
@@ -614,16 +624,12 @@ function Review(props: {
   activeRole: KeyRole
   setActiveRole: (r: KeyRole) => void
   onAssignColor: (id: string) => void
-  provider: PluginSettings['provider']
-  setProvider: (p: PluginSettings['provider']) => void
-  keyHexes: KeyColors
   onToggle: (id: string) => void
   onAcceptAll: (v: boolean) => void
   onInstant: () => void
-  onParsed: (s: DesignSystem) => void
+  onGenerateAI: () => void
 }) {
-  const { t, inventory, groups, accepted, semantic, acceptedGroups, keyColors, activeRole, setActiveRole, onAssignColor, provider, setProvider, keyHexes, onToggle, onAcceptAll, onInstant, onParsed } = props
-  const [showAi, setShowAi] = useState(false)
+  const { t, inventory, groups, accepted, semantic, acceptedGroups, keyColors, activeRole, setActiveRole, onAssignColor, onToggle, onAcceptAll, onInstant, onGenerateAI } = props
   const hexOf = (id?: string) => (id ? inventory.colors.find((c) => c.id === id)?.hex : undefined)
   const colorById = useMemo(() => new Map(inventory.colors.map((c) => [c.id, c])), [inventory])
   const typeById = useMemo(() => new Map(inventory.type.map((tk) => [tk.id, tk])), [inventory])
@@ -764,18 +770,14 @@ function Review(props: {
             />
           ))
         )}
-
-        {showAi && (
-          <AiPanel t={t} inventory={inventory} groups={acceptedGroups} provider={provider} setProvider={setProvider} keyHexes={keyHexes} onUse={onParsed} />
-        )}
       </div>
       <div className="footer">
         <button className="btn" onClick={onInstant}>
           {t('instantDraft')}
         </button>
-        <button className={`btn-primary${showAi ? ' active' : ''}`} onClick={() => setShowAi((v) => !v)}>
+        <button className="btn-primary" onClick={onGenerateAI}>
           <SparkIcon size={12} />
-          {showAi ? t('hideAi') : t('generateAI')}
+          {t('generateAI')}
         </button>
       </div>
     </>
@@ -847,17 +849,18 @@ const PROVIDERS: { value: PluginSettings['provider']; live: boolean }[] = [
   { value: 'local', live: false },
 ]
 
-// Inline AI copy-paste panel, expanded within Review (no longer a separate stage).
-function AiPanel(props: {
+// --- 3. Generate (AI copy-paste) — its own step, reached from Review ---------
+function Generate(props: {
   t: Translator
   inventory: Inventory
   groups: MergeGroup[]
   provider: PluginSettings['provider']
   setProvider: (p: PluginSettings['provider']) => void
   keyHexes: KeyColors
-  onUse: (s: DesignSystem) => void
+  onBack: () => void
+  onParsed: (s: DesignSystem) => void
 }) {
-  const { t, inventory, groups, provider, setProvider, keyHexes, onUse } = props
+  const { t, inventory, groups, provider, setProvider, keyHexes, onBack, onParsed } = props
   const prompt = useMemo(() => buildPrompt(inventory, groups, keyHexes), [inventory, groups, keyHexes])
   const [response, setResponse] = useState('')
   const [showPrompt, setShowPrompt] = useState(false)
@@ -869,8 +872,9 @@ function AiPanel(props: {
   const isLive = provider === 'copy-paste'
 
   return (
-    <div className="ai-panel">
-      <Section>{t('provider')}</Section>
+    <>
+      <div className="body">
+        <Section>{t('provider')}</Section>
         <div className="provider-grid">
           {PROVIDERS.map((p) => (
             <button
@@ -935,16 +939,6 @@ function AiPanel(props: {
                 {parsed.errors.length > 4 && <div className="hint">+{parsed.errors.length - 4} more</div>}
               </div>
             )}
-            <button
-              className="btn-primary"
-              style={{ width: '100%', marginTop: 10 }}
-              disabled={!parsed || !parsed.ok}
-              onClick={() => {
-                if (parsed && parsed.ok) onUse(parsed.system)
-              }}
-            >
-              {t('useSystem')}
-            </button>
           </>
         ) : (
           <div className="empty" style={{ marginTop: 16 }}>
@@ -955,7 +949,22 @@ function AiPanel(props: {
             <p style={{ color: 'var(--muted)', maxWidth: 250, margin: 0 }}>{t('soonBody')}</p>
           </div>
         )}
-    </div>
+      </div>
+      <div className="footer">
+        <button className="btn-ghost" onClick={onBack}>
+          ← {t('back')}
+        </button>
+        <button
+          className="btn-primary"
+          disabled={!isLive || !parsed || !parsed.ok}
+          onClick={() => {
+            if (parsed && parsed.ok) onParsed(parsed.system)
+          }}
+        >
+          {t('useSystem')}
+        </button>
+      </div>
+    </>
   )
 }
 

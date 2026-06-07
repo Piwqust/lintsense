@@ -12,6 +12,7 @@ const dict = {
   // step rail
   stepScan: { en: 'Scan', ru: 'Скан' },
   stepReview: { en: 'Review', ru: 'Обзор' },
+  stepGenerate: { en: 'Generate', ru: 'Генерация' },
   stepRefine: { en: 'Refine', ru: 'Правка' },
 
   // 1. scan / landing
@@ -50,7 +51,6 @@ const dict = {
   role_background: { en: 'Background', ru: 'Фон' },
   role_text: { en: 'Text', ru: 'Текст' },
   keyColorsHint: { en: 'Tap a swatch below to set {role} (optional). Tap it again to clear.', ru: 'Нажмите образец ниже, чтобы задать «{role}» (необязательно). Нажмите ещё раз, чтобы снять.' },
-  hideAi: { en: 'Hide AI', ru: 'Скрыть ИИ' },
   typography: { en: 'Typography', ru: 'Типографика' },
   merges: { en: 'Suggested merges', ru: 'Предлагаемые слияния' },
   acceptAll: { en: 'All', ru: 'Все' },
