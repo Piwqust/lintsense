@@ -17,7 +17,7 @@ export function buildPrompt(inventory: Inventory, groups: MergeGroup[], keyColor
   // context = the component/frame a token lives in — the key signal for naming
   // by PURPOSE (an "Input" text is body, not a heading). Kept as the last,
   // free-text column so embedded spaces don't break the others.
-  const ctx = (c?: string[]) => (c && c[0] ? ` | ${c[0].slice(0, 24)}` : '')
+  const ctx = (c?: string[]) => (c && c.length ? ` | ${c.slice(0, 2).map((x) => x.slice(0, 24)).join(' / ')}` : '')
   const colors = inventory.colors
     .map((c) => `${c.id} ${c.hex} ${c.usage.fill} ${c.usage.stroke} ${c.usage.text}${ctx(c.contexts)}`)
     .join('\n')
@@ -50,7 +50,7 @@ TYPOGRAPHY (axes are primitives, never baked into names)
 - textTokens: named "{role}/{size}" (role in {display,heading,title,body,label,caption}); append "-{weight}" when weight is not regular (e.g. body/md-semibold) and "-italic" for italics; regular upright stays unmodified. Each references familyKey/weightKey/sizeKey and lists fromIds. Do NOT output lineHeight or letterSpacing — the plugin fills those.
 
 RULES
-- Use the CONTEXT column to name by PURPOSE, not by size. Text inside an Input/Field/TextArea/Search is body (NOT a heading just because it is large); inside a Button it is a label; a standalone Title/Header/Headline is heading or title; Caption/Hint/Helper is caption. For a color, context hints the semantic role: Button/CTA → brand, Border → border, Background/Surface/Card → background or surface, Icon → icon.
+- Use the CONTEXT column (the component / layer / frame a token lives in) to name by PURPOSE, not by value or size. Text: Input/Field/TextArea/Search/Select → body (NOT a heading just because it is large); Button/Tab/Chip/Nav → label; Title/Header/Headline/H2/H3 → heading or title; H1/Hero → display; Caption/Hint/Helper/Footnote/Overline → caption. Color: Button/CTA/Primary/Action → brand; Border/Stroke/Divider → border; Background/Canvas/Overlay → background; Surface/Card/Sheet/Modal → surface; Success/Positive → feedback/success; Error/Danger/Destructive → feedback/danger; Warning/Caution → feedback/warning; Info/Notice → feedback/info; Link → text/link; Disabled/Muted → text/muted; Icon → icon.
 - Never merge across family, weight, or italic. Only collapse same-style tokens differing by ≤1px (use MERGES as the candidates).
 - Never put a raw font-family name in a token name (use the family key only to disambiguate a collision).
 - Single mode (no light/dark).${rulesLine}

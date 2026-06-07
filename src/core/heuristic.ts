@@ -128,27 +128,37 @@ function roleBand(size: number): string {
 
 /** Infer a text role from the container the token lives in, so purpose beats
  *  size (an 18px text inside an "Input" is body, not a heading). null = no hint,
- *  fall back to the size band. */
+ *  fall back to the size band. Ordered most-specific first. */
 export function roleFromContext(contexts?: string[]): string | null {
   const s = (contexts ?? []).join(' ').toLowerCase()
   if (!s) return null
-  if (/input|field|textarea|search/.test(s)) return 'body'
-  if (/button|btn|cta/.test(s)) return 'label'
-  if (/caption|hint|helper|footnote|tooltip/.test(s)) return 'caption'
-  if (/title|header|headline|heading/.test(s)) return 'heading'
+  if (/caption|hint|helper|footnote|tooltip|disclaimer|legal|timestamp|overline|eyebrow|meta\b/.test(s)) return 'caption'
+  if (/button|btn|\bcta\b|chip|tag|badge|pill|\btab\b|nav|menu|breadcrumb/.test(s)) return 'label'
+  if (/input|field|textarea|search|placeholder|select|dropdown|combobox/.test(s)) return 'body'
+  if (/\bh1\b|hero|display|jumbo|banner/.test(s)) return 'display'
+  if (/\bh2\b|\bh3\b|title|header|headline|heading|\bsection\b/.test(s)) return 'heading'
+  if (/\bh4\b|\bh5\b|\bh6\b|subtitle|subhead|card.?title|list.?title/.test(s)) return 'title'
+  if (/body|paragraph|description|content|\btext\b|quote|message|article|prose/.test(s)) return 'body'
+  if (/\blabel\b|form.?label/.test(s)) return 'label'
   return null
 }
 
-/** Infer a color's semantic-role group from its container (button → brand, etc).
- *  null = no hint; the fallback uses a generic palette/* group instead. */
+/** Infer a color's semantic-role group from its container (button → brand, error
+ *  → danger, etc). null = no hint; the fallback uses a generic palette/* group.
+ *  Ordered most-specific first so a "primary error" reads as danger, not brand. */
 export function colorRoleFromContext(contexts?: string[]): string | null {
   const s = (contexts ?? []).join(' ').toLowerCase()
   if (!s) return null
-  if (/button|cta|primary|brand/.test(s)) return 'brand'
-  if (/border|stroke|outline|divider/.test(s)) return 'border'
-  if (/background|canvas|backdrop/.test(s)) return 'background'
-  if (/surface|card|sheet|panel|modal/.test(s)) return 'surface'
-  if (/icon/.test(s)) return 'icon'
+  if (/border|stroke|outline|divider|separator|\brule\b/.test(s)) return 'border'
+  if (/background|canvas|backdrop|overlay|scrim/.test(s)) return 'background'
+  if (/surface|card|sheet|panel|modal|popover|dialog|sidebar|toolbar/.test(s)) return 'surface'
+  if (/success|positive|confirm|\bvalid\b|complete|online/.test(s)) return 'success'
+  if (/error|danger|destructive|invalid|\bfail|critical/.test(s)) return 'danger'
+  if (/warning|\bwarn\b|caution|alert|pending/.test(s)) return 'warning'
+  if (/\binfo\b|notice|\btip\b/.test(s)) return 'info'
+  if (/\blink\b|anchor|hyperlink/.test(s)) return 'link'
+  if (/\bicon\b|glyph/.test(s)) return 'icon'
+  if (/button|\bcta\b|primary|brand|accent|action|interactive/.test(s)) return 'brand'
   return null
 }
 

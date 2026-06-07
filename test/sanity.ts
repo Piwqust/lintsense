@@ -304,6 +304,18 @@ const inv: Inventory = {
   check('roleFromContext: button → label', roleFromContext(['Primary Button']) === 'label')
   check('roleFromContext: no hint → null', roleFromContext(['Random Frame']) === null)
   check('colorRoleFromContext: button → brand', colorRoleFromContext(['CTA Button']) === 'brand')
+  // broadened context vocabulary (deeper context-aware naming)
+  check('roleFromContext: hero → display', roleFromContext(['Hero']) === 'display')
+  check('roleFromContext: nav chip → label', roleFromContext(['Nav Item']) === 'label')
+  check('roleFromContext: caption-ish → caption', roleFromContext(['Footnote']) === 'caption')
+  check('roleFromContext: paragraph → body', roleFromContext(['Article Paragraph']) === 'body')
+  check('colorRoleFromContext: error → danger', colorRoleFromContext(['Error Banner']) === 'danger')
+  check('colorRoleFromContext: success → success', colorRoleFromContext(['Success Toast']) === 'success')
+  check('colorRoleFromContext: warning → warning', colorRoleFromContext(['Warning Alert']) === 'warning')
+  check('colorRoleFromContext: link → link', colorRoleFromContext(['Footer Link']) === 'link')
+  check('colorRoleFromContext: divider → border', colorRoleFromContext(['Divider']) === 'border')
+  // node OWN name reaches the matcher (e.g. a text layer named "Section Heading")
+  check("roleFromContext: own-name 'Section Heading' → heading", roleFromContext(['Section Heading']) === 'heading')
   const invCtx: Inventory = {
     meta: { pageName: 'Ctx', nodesScanned: 1, scope: 'page' },
     colors: [],

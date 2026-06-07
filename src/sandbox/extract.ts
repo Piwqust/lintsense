@@ -42,21 +42,31 @@ function selectionNodes(): SceneNode[] {
   return out
 }
 
-/** The most informative container names above a node, so tokens can be named by
- *  PURPOSE rather than size. Returns the nearest component/instance (strongest
- *  signal) AND the nearest frame/section, most-specific first — both feed
- *  context-based naming (e.g. a "Submit" Button inside an "Auth" frame). Empty
- *  when there's no meaningful ancestor. */
+// Figma's auto-assigned layer names carry no intent — skip them so they never
+// pollute the naming signal (a "Rectangle 5" tells us nothing; a "Submit" does).
+const DEFAULT_NAME_RE =
+  /^(rectangle|frame|group|vector|ellipse|line|polygon|star|arrow|union|subtract|intersect|exclude|boolean|component|instance|slice|mask|image|shape|layer)\s*\d*$/i
+function isMeaningfulName(name: string): boolean {
+  const n = (name || '').trim()
+  return n.length > 1 && !DEFAULT_NAME_RE.test(n)
+}
+
+/** The most informative names around a node, so tokens can be named by PURPOSE
+ *  rather than value/size. Ranked: nearest component/instance (strongest
+ *  structural intent), the node's OWN name (a TEXT layer is often named for its
+ *  job — "Heading", "Submit", "Caption"), then the nearest frame/section. Default
+ *  Figma names are filtered out; empty when there's no meaningful signal. */
 function nodeContext(node: BaseNode): string[] {
   let n: BaseNode | null = node.parent
   let component = ''
   let frame = ''
   while (n && n.type !== 'PAGE' && n.type !== 'DOCUMENT') {
-    if (!component && (n.type === 'COMPONENT' || n.type === 'INSTANCE' || n.type === 'COMPONENT_SET')) component = n.name
-    else if (!frame && (n.type === 'FRAME' || n.type === 'SECTION')) frame = n.name
+    if (!component && (n.type === 'COMPONENT' || n.type === 'INSTANCE' || n.type === 'COMPONENT_SET') && isMeaningfulName(n.name)) component = n.name
+    else if (!frame && (n.type === 'FRAME' || n.type === 'SECTION') && isMeaningfulName(n.name)) frame = n.name
     n = n.parent
   }
-  return [component, frame].filter(Boolean)
+  const own = isMeaningfulName(node.name) ? node.name : ''
+  return [component, own, frame].filter(Boolean)
 }
 
 const PROGRESS_EVERY = 400
