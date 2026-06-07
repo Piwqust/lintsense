@@ -13,6 +13,7 @@ import { toDTCG } from './core/export'
 import { buildHeuristicSystem } from './core/heuristic'
 import { applyMergeSuggestions } from './core/merge'
 import { deriveDarkMode } from './core/modes'
+import { primitiveNameCandidates, semanticRoleCandidates, textNameCandidates } from './core/naming'
 import { annotatePages } from './core/pages'
 import { buildPrompt, parseSystem } from './core/prompt'
 import { reconcileText } from './core/reconcile'
@@ -485,12 +486,13 @@ function App() {
                 onParsed={finalize}
               />
             )}
-            {stage === 'refine' && system && displaySystem && finalSystem && (
+            {stage === 'refine' && system && displaySystem && finalSystem && inventory && (
               <Refine
                 t={t}
                 base={system}
                 system={displaySystem}
                 finalSystem={finalSystem}
+                inventory={inventory}
                 settings={settings}
                 set={set}
                 renames={renames}
@@ -1239,11 +1241,43 @@ function SuggestionCard({ base, s, on, onToggle }: { base: DesignSystem; s: Merg
 
 type RefineTab = 'semantic' | 'colors' | 'type'
 
+/** Inline chip row of context-aware alternative names for a token; the active
+ *  name is highlighted, clicking another writes it through the rename overlay. */
+function NameChips({ candidates, current, onPick }: { candidates: string[]; current: string; onPick: (n: string) => void }) {
+  if (candidates.length <= 1) return null
+  return (
+    <div className="name-chips">
+      {candidates.map((c) => (
+        <button key={c} type="button" className={`name-chip${c === current ? ' on' : ''}`} onClick={() => onPick(c)}>
+          {c}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+/** A small ✦ toggle that opens a row's name-ideas chips. */
+function NameIdeasButton({ open, onClick }: { open: boolean; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      className="step-btn name-ideas"
+      aria-label="Name ideas"
+      aria-pressed={open}
+      style={open ? { outline: '1px solid var(--accent)', color: 'var(--accent)' } : undefined}
+      onClick={onClick}
+    >
+      <SparkIcon size={12} />
+    </button>
+  )
+}
+
 function Refine(props: {
   t: Translator
   base: DesignSystem // pre-merge system — used for suggestion-card visuals
   system: DesignSystem // merged (canonical) — used to render token rows
   finalSystem: DesignSystem // merged + renamed — used to validate/export/apply
+  inventory: Inventory // source contexts for the per-token name picker
   settings: PluginSettings
   set: <K extends keyof PluginSettings>(k: K, v: PluginSettings[K]) => void
   renames: RenameMaps
@@ -1259,9 +1293,27 @@ function Refine(props: {
   onBack: () => void
   onApply: () => void
 }) {
-  const { t, base, system, finalSystem, settings, set, renames, onRename, onRepoint, onSwap, suggestions, accepted, onToggleMerge, onToggleAllMerges, preview, busy, onBack, onApply } = props
+  const { t, base, system, finalSystem, inventory, settings, set, renames, onRename, onRepoint, onSwap, suggestions, accepted, onToggleMerge, onToggleAllMerges, preview, busy, onBack, onApply } = props
   const [tab, setTab] = useState<RefineTab>(system.semanticColors.length ? 'semantic' : 'colors')
   const [showMerges, setShowMerges] = useState(false)
+  // Per-token "name ideas" picker: which row's candidate chips are open, keyed
+  // by `${scope}:${canonicalName}`. Context comes from each token's source nodes.
+  const [openNames, setOpenNames] = useState<string | null>(null)
+  const toggleNames = (key: string) => setOpenNames((k) => (k === key ? null : key))
+  useEffect(() => setOpenNames(null), [tab])
+  const colorCtxById = useMemo(() => new Map(inventory.colors.map((c) => [c.id, c.contexts ?? []])), [inventory])
+  const typeCtxById = useMemo(() => new Map(inventory.type.map((tk) => [tk.id, tk.contexts ?? []])), [inventory])
+  const primContexts = (primName: string) => {
+    const ids = system.colorPrimitives.find((p) => p.name === primName)?.fromIds ?? []
+    const set = new Set<string>()
+    for (const id of ids) for (const c of colorCtxById.get(id) ?? []) set.add(c)
+    return [...set]
+  }
+  const textContexts = (fromIds: string[]) => {
+    const set = new Set<string>()
+    for (const id of fromIds) for (const c of typeCtxById.get(id) ?? []) set.add(c)
+    return [...set]
+  }
   const mergesOn = suggestions.filter((s) => accepted[s.id]).length
   // Light/Dark editing: when the system has two modes, the semantic tab edits the
   // active mode (swatch, contrast, repoint, swap all reflect it).
@@ -1389,28 +1441,33 @@ function Refine(props: {
                     const isText = /^(text|icon)\//.test(s.name) && !/\/on-|inverse/.test(s.name)
                     const alias = aliasFor(s)
                     const ratio = contrastRatio(valueOf(alias), bg)
+                    const key = `sem:${s.name}`
                     return (
-                      <div key={i} className="token-row">
-                        <span className="dot" style={{ background: valueOf(alias) }} />
-                        <input
-                          className={`name-input${issueFor('semantic', i) ? ' bad' : ''}`}
-                          value={semName(s.name)}
-                          aria-label={t('semantic')}
-                          onChange={(e) => onRename('sem', s.name, e.target.value)}
-                        />
-                        {isText && <ContrastBadge ratio={ratio} title={t('contrastTitle', { ratio: ratio.toFixed(2) })} />}
-                        <Select options={primOptions} value={alias} onChange={(v) => onRepoint(activeMode, s.name, v)} />
-                        <button
-                          type="button"
-                          className="step-btn"
-                          aria-pressed={swapArm === s.name}
-                          aria-label={swapArm === s.name ? t('swapArmed', { name: s.name }) : t('swapRole')}
-                          title={t('swapRole')}
-                          style={swapArm === s.name ? { outline: '1px solid var(--accent)', color: 'var(--accent)' } : undefined}
-                          onClick={() => tapSwap(s.name)}
-                        >
-                          ⇄
-                        </button>
+                      <div key={i}>
+                        <div className="token-row">
+                          <span className="dot" style={{ background: valueOf(alias) }} />
+                          <input
+                            className={`name-input${issueFor('semantic', i) ? ' bad' : ''}`}
+                            value={semName(s.name)}
+                            aria-label={t('semantic')}
+                            onChange={(e) => onRename('sem', s.name, e.target.value)}
+                          />
+                          {isText && <ContrastBadge ratio={ratio} title={t('contrastTitle', { ratio: ratio.toFixed(2) })} />}
+                          <Select options={primOptions} value={alias} onChange={(v) => onRepoint(activeMode, s.name, v)} />
+                          <NameIdeasButton open={openNames === key} onClick={() => toggleNames(key)} />
+                          <button
+                            type="button"
+                            className="step-btn"
+                            aria-pressed={swapArm === s.name}
+                            aria-label={swapArm === s.name ? t('swapArmed', { name: s.name }) : t('swapRole')}
+                            title={t('swapRole')}
+                            style={swapArm === s.name ? { outline: '1px solid var(--accent)', color: 'var(--accent)' } : undefined}
+                            onClick={() => tapSwap(s.name)}
+                          >
+                            ⇄
+                          </button>
+                        </div>
+                        {openNames === key && <NameChips candidates={semanticRoleCandidates(s.name, primContexts(s.alias))} current={semName(s.name)} onPick={(n) => onRename('sem', s.name, n)} />}
                       </div>
                     )
                   })}
@@ -1430,20 +1487,27 @@ function Refine(props: {
                   <span className="ramp-fam">{g.family}</span>
                   <span className="ramp-count">{g.items.length}</span>
                 </div>
-                {g.items.map((p) => (
-                  <div key={p.name} className="token-row">
-                    <span className="dot" style={{ background: p.value }} />
-                    <input
-                      className={`name-input${issueFor('primitive', system.colorPrimitives.indexOf(p)) ? ' bad' : ''}`}
-                      value={primName(p.name)}
-                      aria-label={t('primitives')}
-                      onChange={(e) => onRename('prim', p.name, e.target.value)}
-                    />
-                    <span className="hint" style={{ margin: 0 }}>
-                      {p.value}
-                    </span>
-                  </div>
-                ))}
+                {g.items.map((p) => {
+                  const key = `prim:${p.name}`
+                  return (
+                    <div key={p.name}>
+                      <div className="token-row">
+                        <span className="dot" style={{ background: p.value }} />
+                        <input
+                          className={`name-input${issueFor('primitive', system.colorPrimitives.indexOf(p)) ? ' bad' : ''}`}
+                          value={primName(p.name)}
+                          aria-label={t('primitives')}
+                          onChange={(e) => onRename('prim', p.name, e.target.value)}
+                        />
+                        <span className="hint" style={{ margin: 0 }}>
+                          {p.value}
+                        </span>
+                        <NameIdeasButton open={openNames === key} onClick={() => toggleNames(key)} />
+                      </div>
+                      {openNames === key && <NameChips candidates={primitiveNameCandidates(p.name, p.value)} current={primName(p.name)} onPick={(n) => onRename('prim', p.name, n)} />}
+                    </div>
+                  )
+                })}
               </div>
             ))}
           </>
@@ -1458,26 +1522,31 @@ function Refine(props: {
                 </span>
               ))}
             </div>
-            {system.textTokens.map((tkn, i) => (
-              <div key={i} style={{ borderBottom: '1px solid var(--border)', paddingBottom: 4 }}>
-                <Specimen
-                  sample={SAMPLE}
-                  fontFamily={tkn.fontFamily}
-                  fontStyle={tkn.fontStyle}
-                  fontSize={tkn.fontSize}
-                  meta={<span>{Math.round(tkn.fontSize)}px</span>}
-                />
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingBottom: 6 }}>
-                  <input
-                    className={`name-input${issueFor('text', i) ? ' bad' : ''}`}
-                    value={textName(tkn.name)}
-                    aria-label={t('type')}
-                    onChange={(e) => onRename('text', tkn.name, e.target.value)}
+            {system.textTokens.map((tkn, i) => {
+              const key = `text:${tkn.name}`
+              return (
+                <div key={i} style={{ borderBottom: '1px solid var(--border)', paddingBottom: 4 }}>
+                  <Specimen
+                    sample={SAMPLE}
+                    fontFamily={tkn.fontFamily}
+                    fontStyle={tkn.fontStyle}
+                    fontSize={tkn.fontSize}
+                    meta={<span>{Math.round(tkn.fontSize)}px</span>}
                   />
-                  <span className="badge">{tkn.fontStyle}</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingBottom: 6 }}>
+                    <input
+                      className={`name-input${issueFor('text', i) ? ' bad' : ''}`}
+                      value={textName(tkn.name)}
+                      aria-label={t('type')}
+                      onChange={(e) => onRename('text', tkn.name, e.target.value)}
+                    />
+                    <span className="badge">{tkn.fontStyle}</span>
+                    <NameIdeasButton open={openNames === key} onClick={() => toggleNames(key)} />
+                  </div>
+                  {openNames === key && <NameChips candidates={textNameCandidates(tkn.name, textContexts(tkn.fromIds ?? []))} current={textName(tkn.name)} onPick={(n) => onRename('text', tkn.name, n)} />}
                 </div>
-              </div>
-            ))}
+              )
+            })}
           </>
         )}
 

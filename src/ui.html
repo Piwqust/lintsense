@@ -856,6 +856,35 @@
         padding: 5px 24px 5px 8px;
       }
 
+      /* per-token name-ideas picker */
+      .step-btn.name-ideas {
+        width: 26px;
+      }
+      .name-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+        padding: 2px 0 9px 25px;
+      }
+      .name-chip {
+        font-size: 10.5px;
+        padding: 3px 9px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: var(--input);
+        color: var(--muted);
+        transition: border-color 0.12s, color 0.12s, background 0.12s;
+      }
+      .name-chip:hover {
+        border-color: var(--border-strong);
+        color: var(--text);
+      }
+      .name-chip.on {
+        color: var(--accent);
+        border-color: rgba(124, 238, 78, 0.35);
+        background: var(--accent-dim);
+      }
+
       /* contrast badge */
       .contrast {
         font-size: 9.5px;
