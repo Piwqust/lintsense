@@ -3,7 +3,7 @@
 // Type: union tokens that share family/line-height/spacing/case and differ by
 // at most a pixel in size. The result is the set of "merge candidate" groups.
 
-import type { Inventory, MergeGroup, RawTextToken } from '../shared/types'
+import type { Inventory, MergeGroup } from '../shared/types'
 import { deltaE2000 } from './color'
 
 export const DEFAULT_DELTA_E = 2.0
@@ -83,10 +83,6 @@ export async function clusterColors(inventory: Inventory, threshold = DEFAULT_DE
   return groups
 }
 
-function lineHeightKey(t: RawTextToken): string {
-  return t.lineHeight.unit === 'AUTO' ? 'AUTO' : `${t.lineHeight.unit}:${t.lineHeight.value}`
-}
-
 export async function clusterType(inventory: Inventory, sizeTolerance = DEFAULT_SIZE_TOLERANCE): Promise<MergeGroup[]> {
   const tokens = inventory.type
   const uf = new UnionFind(tokens.length)
@@ -96,18 +92,19 @@ export async function clusterType(inventory: Inventory, sizeTolerance = DEFAULT_
     for (let j = i + 1; j < tokens.length; j++) {
       const a = tokens[i]
       const b = tokens[j]
+      // A "style" is family + weight/italic + case + decoration. Line-height and
+      // letter-spacing are attributes OF a style, not separate styles, so they do
+      // NOT block a merge (the survivor keeps the most-used member's values) — this
+      // stops near-identical leading from spawning a token per line-height value.
       const sameShape =
         a.fontFamily === b.fontFamily &&
-        a.fontStyle === b.fontStyle && // weight/italic must match — only size may differ
-        lineHeightKey(a) === lineHeightKey(b) &&
-        a.letterSpacing.unit === b.letterSpacing.unit &&
-        a.letterSpacing.value === b.letterSpacing.value &&
+        a.fontStyle === b.fontStyle && // family + weight/italic must match
         a.textCase === b.textCase &&
-        a.textDecoration === b.textDecoration // never merge underline/strikethrough away
+        a.textDecoration === b.textDecoration // never merge uppercase/underline away
       if (sameShape && Math.abs(a.fontSize - b.fontSize) <= sizeTolerance) {
         uf.union(i, j)
       }
-      
+
       ops++
       if (ops > 5000) {
         await new Promise(r => setTimeout(r, 0))
@@ -120,7 +117,10 @@ export async function clusterType(inventory: Inventory, sizeTolerance = DEFAULT_
   let seq = 0
   for (const group of groupsFromUnionFind(tokens.map((t, i) => ({ t, i })), uf)) {
     if (group.length < 2) continue
-    const sizes = group.map((g) => g.t.fontSize).sort((a, b) => a - b)
+    const sizes = [...new Set(group.map((g) => Math.round(g.t.fontSize)))].sort((a, b) => a - b)
+    // A group at a SINGLE size that only differs in leading/tracking is folded
+    // silently by the generator — it isn't a meaningful "merge" to surface.
+    if (sizes.length < 2) continue
     groups.push({
       id: `tg${seq++}`,
       kind: 'type',

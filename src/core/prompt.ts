@@ -58,14 +58,14 @@ STRUCTURE (two collections)
 - semanticColors: tier-2 aliases pointing at a primitive by name. Name by ROLE: background/{canvas,subtle,inverse}, surface/{default,raised}, text/{default,muted,on-brand,on-inverse}, border/{default,subtle}, brand/{primary,...}, feedback/{success,warning,danger,info}, icon/{default,muted}. Give EVERY colorPrimitive at least one semantic alias so the published layer is complete — when a color has no standard role, use a descriptive group (accent/*, decorative/*, palette/*).
 
 TYPOGRAPHY (axes are primitives, never baked into names)
-- fontFamilies: [{key:"sans"|"brand"|"mono"|..., value:"<family>"}]
+- fontFamilies: [{key:"sans"|"serif"|"mono"|"brand"|"display", value:"<family>"}]. Keys are GENERIC role words — NEVER the font's own name (a key is "sans", never "inter"). One key per distinct family.
 - fontWeights: [{key:"regular"|"medium"|"semibold"|"bold"|..., value:"<style>"}]
 - fontSizes: [{key:"xs"|"sm"|"md"|"lg"|"xl"|"2xl"|..., value:<px>}]
 - textTokens: named "{role}/{size}" (role in {display,heading,title,body,label,caption}); append "-{weight}" when weight is not regular (e.g. body/md-semibold) and "-italic" for italics; regular upright stays unmodified. Each references familyKey/weightKey/sizeKey and lists fromIds. Do NOT output lineHeight or letterSpacing — the plugin fills those.
 
 RULES
 - Use the CONTEXT column (the component / layer / frame a token lives in) to name by PURPOSE, not by value or size. Text: Input/Field/TextArea/Search/Select → body (NOT a heading just because it is large); Button/Tab/Chip/Nav → label; Title/Header/Headline/H2/H3 → heading or title; H1/Hero → display; Caption/Hint/Helper/Footnote/Overline → caption. Color: Button/CTA/Primary/Action → brand; Border/Stroke/Divider → border; Background/Canvas/Overlay → background; Surface/Card/Sheet/Modal → surface; Success/Positive → feedback/success; Error/Danger/Destructive → feedback/danger; Warning/Caution → feedback/warning; Info/Notice → feedback/info; Link → text/link; Disabled/Muted → text/muted; Icon → icon.
-- Never merge across family, weight, or italic. Only collapse same-style tokens differing by ≤1px (use MERGES as the candidates).
+- CONSOLIDATE typography aggressively — aim for a TIGHT set (most systems need ~6–12 text styles total). A text style is family + weight + size ONLY: never emit two styles that differ only in line-height or letter-spacing (pick the most common). Snap near sizes onto a small even scale (e.g. 12,14,16,18,20,24,30,36,48) — do not create a style for every 1–2px difference. Never merge across family, weight, or italic (those are genuinely distinct). Use MERGES as starting candidates.
 - Never put a raw font-family name in a token name (use the family key only to disambiguate a collision).
 - When the context and the raw value disagree, prefer the context.${rulesLine}
 

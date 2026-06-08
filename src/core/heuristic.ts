@@ -322,10 +322,12 @@ export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: Merge
     fontWeights.push({ key, value: style })
   }
 
-  // 6. fold ACCEPTED text merges into representatives; otherwise keep every
-  // distinct style. Weight, italic, line-height and letter-spacing are all
-  // preserved — nothing is bucketed away. (Merge suggestions already require an
-  // identical family + style, so a fold only ever collapses near-size twins.)
+  // 6. Build text tokens. First fold any ACCEPTED near-size merges, then group by
+  // STYLE IDENTITY — family + weight/italic + size + case + decoration. Line-height
+  // and letter-spacing are attributes of a style, NOT separate styles, so two
+  // tokens that differ only in leading/tracking collapse into ONE (the most-used
+  // member supplies the line-height / letter-spacing / exact size). This keeps the
+  // style set tight instead of emitting a near-duplicate per line-height value.
   const typeById = new Map(inventory.type.map((t) => [t.id, t]))
   const typeRep = new Map<string, string>()
   for (const g of acceptedGroups.filter((x) => x.kind === 'type')) {
@@ -333,13 +335,19 @@ export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: Merge
     for (const id of g.members) typeRep.set(id, rep)
   }
   const typeRepOf = (id: string) => typeRep.get(id) ?? id
+  const identityOf = (t: RawTextToken) => `${t.fontFamily}|${t.fontStyle}|${Math.round(t.fontSize)}|${t.textCase}|${t.textDecoration}`
 
-  const typeMembers = new Map<string, string[]>()
+  const idGroups = new Map<string, string[]>()
   for (const t of inventory.type) {
-    const rep = typeRepOf(t.id)
-    ;(typeMembers.get(rep) ?? typeMembers.set(rep, []).get(rep)!).push(t.id)
+    // Members of an accepted merge inherit the representative's identity, so a
+    // near-size merge and the leading-fold compose into one token.
+    const key = identityOf(typeById.get(typeRepOf(t.id))!)
+    ;(idGroups.get(key) ?? idGroups.set(key, []).get(key)!).push(t.id)
   }
-  const reps = [...typeMembers.entries()].map(([repId, members]) => ({ rep: typeById.get(repId)!, members }))
+  const reps = [...idGroups.values()].map((members) => ({
+    rep: members.map((id) => typeById.get(id)!).reduce((a, b) => (b.usage > a.usage ? b : a)),
+    members,
+  }))
 
   // size scale from representative sizes
   const sizes = [...new Set(reps.map((r) => Math.round(r.rep.fontSize * 100) / 100))].sort((a, b) => a - b)

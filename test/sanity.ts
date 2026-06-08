@@ -127,6 +127,35 @@ const inv: Inventory = {
   const sysDec = buildHeuristicSystem(invDec, gDec)
   check('decoration/case variants yield separate tokens', sysDec.textTokens.length === 3)
 
+  // line-height / letter-spacing are attributes of a style, not separate styles:
+  // two tokens differing only in leading/tracking collapse to ONE (no merge card).
+  const invLeading: Inventory = {
+    meta: { pageName: 'Leading', nodesScanned: 2, scope: 'page' },
+    colors: [],
+    type: [
+      { id: 'p', fontFamily: 'Inter', fontStyle: 'Regular', fontSize: 16, lineHeight: { unit: 'PIXELS', value: 24 }, letterSpacing: { unit: 'PERCENT', value: 0 }, textCase: 'ORIGINAL', textDecoration: 'NONE', usage: 30, samples: [] },
+      { id: 'q', fontFamily: 'Inter', fontStyle: 'Regular', fontSize: 16, lineHeight: { unit: 'PIXELS', value: 20 }, letterSpacing: { unit: 'PERCENT', value: 2 }, textCase: 'ORIGINAL', textDecoration: 'NONE', usage: 5, samples: [] },
+    ],
+  }
+  const gLead = await clusterAll(invLeading)
+  check('no merge card for a pure leading/tracking difference', !gLead.some((g) => g.kind === 'type'))
+  const sysLead = buildHeuristicSystem(invLeading, gLead)
+  check('leading-only variants collapse to one text token', sysLead.textTokens.length === 1)
+  check('collapsed token keeps the most-used leading (24)', sysLead.textTokens[0].lineHeight.unit === 'PIXELS' && (sysLead.textTokens[0].lineHeight as { value: number }).value === 24)
+
+  // near same-weight sizes merge even when their leading differs
+  const invNear: Inventory = {
+    meta: { pageName: 'Near', nodesScanned: 2, scope: 'page' },
+    colors: [],
+    type: [
+      { id: 'a', fontFamily: 'Inter', fontStyle: 'Regular', fontSize: 16, lineHeight: { unit: 'PIXELS', value: 24 }, letterSpacing: { unit: 'PERCENT', value: 0 }, textCase: 'ORIGINAL', textDecoration: 'NONE', usage: 40, samples: [] },
+      { id: 'b', fontFamily: 'Inter', fontStyle: 'Regular', fontSize: 17, lineHeight: { unit: 'PIXELS', value: 20 }, letterSpacing: { unit: 'PERCENT', value: 0 }, textCase: 'ORIGINAL', textDecoration: 'NONE', usage: 4, samples: [] },
+    ],
+  }
+  const gNear = await clusterAll(invNear)
+  check('near same-weight sizes merge despite different leading', gNear.some((g) => g.kind === 'type'))
+  check('near sizes collapse to one text token', buildHeuristicSystem(invNear, gNear).textTokens.length === 1)
+
   // --- color name collisions: nudge to an adjacent scale step, never "-2" ---
   const invCollide: Inventory = {
     meta: { pageName: 'Collide', nodesScanned: 2, scope: 'page' },
