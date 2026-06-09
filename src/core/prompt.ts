@@ -58,7 +58,7 @@ export function buildPrompt(inventory: Inventory, groups: MergeGroup[], keyColor
   return `You are a design-systems expert. Turn this page inventory into a clean two-tier design system. Output ONLY minified JSON — no markdown fences, no comments, no trailing commas.
 
 STRUCTURE (two collections)
-- colorPrimitives: tier-1 raw colors. Name = family + step. Chromatic family in {red,orange,amber,yellow,green,teal,blue,indigo,violet,pink}; name the neutral/gray ramp "${nf}" (use exactly one neutral family name across the whole ramp). Use ${scaleDesc}. Lighter shades take lower steps and darker shades higher; the main brand/action shade sits near the middle (~${ex.mid}). Consolidate near-duplicates; list every source id in fromIds. OPACITY (use the opacityPct column): a row with opacityPct < 100 is a TRANSPARENT color — give it an 8-digit #rrggbbaa value whose alpha byte encodes that percent (60→99, 40→66, 80→cc) and a "-a{pct}" suffix on the step (e.g. neutral/1000-a60, a SIBLING of neutral/1000, never nested under it). Two rows with the same hex but different opacityPct are DIFFERENT colors — emit BOTH as separate primitives and NEVER merge across opacity. Only opacityPct 100 stays a 6-digit value.
+- colorPrimitives: tier-1 raw colors. Name = family + step. Chromatic family in {red,orange,amber,yellow,green,teal,blue,indigo,violet,pink}; name the neutral/gray ramp "${nf}" (use exactly one neutral family name across the whole ramp). Use ${scaleDesc}. Lighter shades take lower steps and darker shades higher; the main brand/action shade sits near the middle (~${ex.mid}). Consolidate near-duplicates; list every source id in fromIds. Every name MUST be UNIQUE: if two distinct shades would land on the same step, move one to a neighbouring step (e.g. blue/400 and blue/500) — never output the same family/step twice. OPACITY (use the opacityPct column): a row with opacityPct < 100 is a TRANSPARENT color — give it an 8-digit #rrggbbaa value whose alpha byte encodes that percent (60→99, 40→66, 80→cc) and a "-a{pct}" suffix on the step (e.g. neutral/1000-a60, a SIBLING of neutral/1000, never nested under it). Two rows with the same hex but different opacityPct are DIFFERENT colors — emit BOTH as separate primitives and NEVER merge across opacity. Only opacityPct 100 stays a 6-digit value.
 - semanticColors: tier-2 aliases pointing at a primitive by name. Name by ROLE: background/{canvas,subtle,inverse}, surface/{default,raised}, text/{default,muted,on-brand,on-inverse}, border/{default,subtle}, brand/{primary,...}, feedback/{success,warning,danger,info}, icon/{default,muted}. Give EVERY colorPrimitive at least one semantic alias so the published layer is complete — when a color has no standard role, use a descriptive group (accent/*, decorative/*, palette/*).
 
 TYPOGRAPHY (axes are primitives, never baked into names)
@@ -193,12 +193,14 @@ function validate(data: unknown): ParseResult {
       else seen.add(v)
     }
   }
+  // Axis KEY duplicates are fatal — the *ByKey Maps below keep only the last, so
+  // a dup silently mis-resolves a token's literals. NAME duplicates, by contrast,
+  // are recovered (auto-disambiguated) when the system is built below: rich
+  // palettes routinely land several distinct shades on one Tailwind step, and
+  // rejecting the whole response over that is far too brittle.
   reportDupes(fontFamilies, 'key', 'fontFamilies')
   reportDupes(fontWeights, 'key', 'fontWeights')
   reportDupes(fontSizes, 'key', 'fontSizes')
-  reportDupes(colorPrimitives, 'name', 'colorPrimitives')
-  reportDupes(semanticColors, 'name', 'semanticColors')
-  reportDupes(textTokens, 'name', 'textTokens')
   // Two keys pointing at the SAME font family (e.g. sans + display both "SF Pro")
   // is the redundancy that bloats the font/family collection — one key per family.
   reportDupes(fontFamilies, 'value', 'fontFamilies (same family under two keys)')
@@ -238,17 +240,18 @@ function validate(data: unknown): ParseResult {
     textDecoration: typeof t.textDecoration === 'string' ? t.textDecoration : undefined,
   }))
 
+  // Recover from duplicate names: the FIRST item under a name keeps it (so every
+  // alias, which references a primitive by its original name, still resolves to a
+  // real primitive); later clashes are renamed (blue/400 -> blue/400-2). Exact
+  // name+value color duplicates collapse instead, merging their fromIds.
+  const dedupedText = dedupeNames(resolvedText)
   const system: DesignSystem = {
-    colorPrimitives: colorPrimitives.map((t) => ({
-      name: String(t.name),
-      value: String(t.value),
-      fromIds: Array.isArray(t.fromIds) ? (t.fromIds as unknown[]).map(String) : [],
-    })),
-    semanticColors: semanticColors.map((t) => ({ name: String(t.name), alias: String(t.alias) })),
+    colorPrimitives: dedupeColorPrimitives(colorPrimitives),
+    semanticColors: dedupeNames(semanticColors.map((t) => ({ name: String(t.name), alias: String(t.alias) }))),
     fontFamilies: fontFamilies.map((f) => ({ key: String(f.key), value: String(f.value) })),
     fontWeights: fontWeights.map((w) => ({ key: String(w.key), value: String(w.value) })),
     fontSizes: fontSizes.map((s) => ({ key: String(s.key), value: Number(s.value) })),
-    textTokens: resolvedText,
+    textTokens: dedupedText,
   }
   const suggested = parseSuggestions(obj.suggestedMerges, system)
   if (suggested.length) system.suggestedMerges = suggested
@@ -303,6 +306,57 @@ function parseSuggestions(raw: unknown, system: DesignSystem): MergeSuggestion[]
       rationale: typeof entry.rationale === 'string' ? entry.rationale : '',
       tier: entry.tier === 'recommended' ? 'recommended' : 'optional',
     })
+  }
+  return out
+}
+
+// --- duplicate-name recovery ------------------------------------------------
+
+/** Return a name unique within `used`, bumping a `-N` suffix on collision
+ *  (blue/400 -> blue/400-2 -> blue/400-3). `-a90`-style opacity suffixes are
+ *  treated as part of the base (they aren't `-<number>`). Records the result. */
+function uniqueName(name: string, used: Set<string>): string {
+  if (!used.has(name)) {
+    used.add(name)
+    return name
+  }
+  const m = name.match(/^(.*)-(\d+)$/)
+  const base = m ? m[1] : name
+  let n = m ? Number(m[2]) + 1 : 2
+  while (used.has(`${base}-${n}`)) n++
+  const out = `${base}-${n}`
+  used.add(out)
+  return out
+}
+
+/** Disambiguate duplicate `name`s in a list, preserving order and first-wins. */
+function dedupeNames<T extends { name: string }>(items: T[]): T[] {
+  const used = new Set<string>()
+  return items.map((it) => {
+    const name = uniqueName(it.name, used)
+    return name === it.name ? it : { ...it, name }
+  })
+}
+
+/** Build color primitives from raw rows: collapse exact (name+value) duplicates
+ *  by merging fromIds, and rename any remaining same-name clashes. */
+function dedupeColorPrimitives(rows: Record<string, unknown>[]): DesignSystem['colorPrimitives'] {
+  const used = new Set<string>()
+  const byExact = new Map<string, { name: string; value: string; fromIds: string[] }>()
+  const out: { name: string; value: string; fromIds: string[] }[] = []
+  for (const r of rows) {
+    const name0 = String(r.name)
+    const value = String(r.value)
+    const fromIds = Array.isArray(r.fromIds) ? (r.fromIds as unknown[]).map(String) : []
+    const exactKey = `${name0.toLowerCase()}|${value.toLowerCase()}`
+    const exact = byExact.get(exactKey)
+    if (exact) {
+      for (const id of fromIds) if (!exact.fromIds.includes(id)) exact.fromIds.push(id)
+      continue
+    }
+    const kept = { name: uniqueName(name0, used), value, fromIds }
+    out.push(kept)
+    byExact.set(exactKey, kept)
   }
   return out
 }

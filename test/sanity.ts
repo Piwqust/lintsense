@@ -566,16 +566,31 @@ const inv: Inventory = {
     })
     const r = parseSystem(dupKey)
     check('parser rejects a duplicate fontSizes key', !r.ok && r.errors.some((e) => /Duplicate fontSizes key "md"/.test(e)))
+    // Duplicate primitive NAMES are recovered, not rejected — rich palettes bin
+    // several distinct shades on one step. First-wins keeps the name (so aliases
+    // resolve); distinct clashes are renamed; an exact name+value dup collapses.
     const dupName = JSON.stringify({
       colorPrimitives: [
-        { name: 'blue/500', value: '#2563eb', fromIds: [] },
-        { name: 'blue/500', value: '#1d4ed8', fromIds: [] },
+        { name: 'blue/400', value: '#5b94ff', fromIds: ['c1'] },
+        { name: 'blue/400', value: '#4296de', fromIds: ['c2'] },
+        { name: 'blue/400', value: '#5b94ff', fromIds: ['c3'] },
       ],
-      semanticColors: [],
+      semanticColors: [{ name: 'brand/primary', alias: 'blue/400' }],
+      fontFamilies: [],
+      fontWeights: [],
+      fontSizes: [],
       textTokens: [],
     })
     const rn = parseSystem(dupName)
-    check('parser rejects a duplicate primitive name', !rn.ok && rn.errors.some((e) => /Duplicate colorPrimitives name "blue\/500"/.test(e)))
+    check('parser recovers from duplicate primitive names', rn.ok)
+    if (rn.ok) {
+      const ns = rn.system.colorPrimitives.map((p) => p.name)
+      check('duplicate primitive names are disambiguated', new Set(ns).size === ns.length)
+      check('distinct same-name shade is renamed not dropped', rn.system.colorPrimitives.length === 2 && ns.includes('blue/400-2'))
+      const first = rn.system.colorPrimitives.find((p) => p.name === 'blue/400')!
+      check('exact name+value duplicate collapses (fromIds merged)', first.fromIds.includes('c1') && first.fromIds.includes('c3'))
+      check('alias still resolves to the first occurrence', rn.system.semanticColors[0].alias === 'blue/400')
+    }
   }
 
   // --- estimate threads key colors + naming preset (matches the real build) ------
