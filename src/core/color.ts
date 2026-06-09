@@ -31,6 +31,51 @@ export function hexToRgb(hex: string): RGB {
   }
 }
 
+/** Decode a #rrggbb or #rrggbbaa hex into 0..1 RGBA. A missing alpha byte → a=1.
+ *  This is the single source of truth for turning a token VALUE into the
+ *  {r,g,b,a} a Figma COLOR variable stores, so transparency round-trips. */
+export function hexToRgba(hex: string): { r: number; g: number; b: number; a: number } {
+  const { r, g, b } = hexToRgb(hex)
+  return { r, g, b, a: hexAlpha(hex) }
+}
+
+/** The alpha (0..1) encoded in a hex value: the 8th–9th nibble of #rrggbbaa, or 1
+ *  when the value is a plain #rrggbb. */
+export function hexAlpha(hex: string): number {
+  const clean = hex.replace('#', '')
+  return clean.length >= 8 ? parseInt(clean.slice(6, 8), 16) / 255 : 1
+}
+
+/** Index of the candidate nearest `hex` within `threshold` ΔE that is also at a
+ *  compatible opacity (|Δalpha| ≤ alphaGate), or -1 if none qualifies. Ties on ΔE
+ *  are broken by the closest alpha, so two near-identical hues that differ only in
+ *  opacity bind to the RIGHT opacity token rather than whichever was listed first. */
+export function nearestColorIndex(
+  candidates: readonly { hex: string; alpha: number }[],
+  hex: string,
+  alpha: number,
+  threshold: number,
+  alphaGate = 0.04,
+): number {
+  let best = -1
+  let bestD = Infinity
+  let bestDA = Infinity
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i]
+    const da = Math.abs(c.alpha - alpha)
+    if (da > alphaGate) continue // never bind across opacity buckets
+    const d = deltaE2000(hex, c.hex)
+    if (d > threshold) continue
+    // ΔE is primary; on a near-tie prefer the closer alpha.
+    if (d < bestD - 1e-6 || (Math.abs(d - bestD) <= 1e-6 && da < bestDA)) {
+      bestD = d
+      bestDA = da
+      best = i
+    }
+  }
+  return best
+}
+
 function srgbToLinear(c: number): number {
   return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)
 }

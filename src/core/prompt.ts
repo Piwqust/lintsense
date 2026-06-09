@@ -19,8 +19,12 @@ export function buildPrompt(inventory: Inventory, groups: MergeGroup[], keyColor
   // by PURPOSE (an "Input" text is body, not a heading). Kept as the last,
   // free-text column so embedded spaces don't break the others.
   const ctx = (c?: string[]) => (c && c.length ? ` | ${c.slice(0, 2).map((x) => x.slice(0, 24)).join(' / ')}` : '')
+  // opacityPct is included EXPLICITLY: the model must see which colors are
+  // transparent (and at what %), or it can't emit the 8-digit/-a{pct} variants and
+  // silently drops transparency. Two rows with the same hex but different
+  // opacityPct are DISTINCT colors.
   const colors = inventory.colors
-    .map((c) => `${c.id} ${c.hex} ${c.usage.fill} ${c.usage.stroke} ${c.usage.text}${ctx(c.contexts)}`)
+    .map((c) => `${c.id} ${c.hex} ${Math.round(c.opacity * 100)} ${c.usage.fill} ${c.usage.stroke} ${c.usage.text}${ctx(c.contexts)}`)
     .join('\n')
   const type = inventory.type
     .map((t) => `${t.id} | ${t.fontFamily} | ${t.fontStyle} | ${Math.round(t.fontSize * 100) / 100} | ${t.usage}${ctx(t.contexts)}`)
@@ -54,11 +58,11 @@ export function buildPrompt(inventory: Inventory, groups: MergeGroup[], keyColor
   return `You are a design-systems expert. Turn this page inventory into a clean two-tier design system. Output ONLY minified JSON — no markdown fences, no comments, no trailing commas.
 
 STRUCTURE (two collections)
-- colorPrimitives: tier-1 raw colors. Name = family + step. Chromatic family in {red,orange,amber,yellow,green,teal,blue,indigo,violet,pink}; name the neutral/gray ramp "${nf}" (use exactly one neutral family name across the whole ramp). Use ${scaleDesc}. Lighter shades take lower steps and darker shades higher; the main brand/action shade sits near the middle (~${ex.mid}). Consolidate near-duplicates; list every source id in fromIds. For a color used at less than 100% opacity, give it an 8-digit #rrggbbaa value and a "-a{pct}" suffix on the step (e.g. neutral/1000-a60, a sibling of neutral/1000 — never nested under it) — keep opacity variants as SEPARATE primitives.
+- colorPrimitives: tier-1 raw colors. Name = family + step. Chromatic family in {red,orange,amber,yellow,green,teal,blue,indigo,violet,pink}; name the neutral/gray ramp "${nf}" (use exactly one neutral family name across the whole ramp). Use ${scaleDesc}. Lighter shades take lower steps and darker shades higher; the main brand/action shade sits near the middle (~${ex.mid}). Consolidate near-duplicates; list every source id in fromIds. OPACITY (use the opacityPct column): a row with opacityPct < 100 is a TRANSPARENT color — give it an 8-digit #rrggbbaa value whose alpha byte encodes that percent (60→99, 40→66, 80→cc) and a "-a{pct}" suffix on the step (e.g. neutral/1000-a60, a SIBLING of neutral/1000, never nested under it). Two rows with the same hex but different opacityPct are DIFFERENT colors — emit BOTH as separate primitives and NEVER merge across opacity. Only opacityPct 100 stays a 6-digit value.
 - semanticColors: tier-2 aliases pointing at a primitive by name. Name by ROLE: background/{canvas,subtle,inverse}, surface/{default,raised}, text/{default,muted,on-brand,on-inverse}, border/{default,subtle}, brand/{primary,...}, feedback/{success,warning,danger,info}, icon/{default,muted}. Give EVERY colorPrimitive at least one semantic alias so the published layer is complete — when a color has no standard role, use a descriptive group (accent/*, decorative/*, palette/*).
 
 TYPOGRAPHY (axes are primitives, never baked into names)
-- fontFamilies: [{key:"sans"|"serif"|"mono"|"brand"|"display", value:"<family>"}]. Keys are GENERIC role words — NEVER the font's own name (a key is "sans", never "inter"). One key per distinct family.
+- fontFamilies: [{key, value:"<family>"}]. The key is the family's OWN name, lowercased with non-alphanumerics turned to hyphens: "SF Pro" → "sf-pro", "Inter" → "inter", "PoetsenOne" → "poetsenone". EXACTLY one entry per distinct family — never two keys for the same family, and never invent classification labels like "serif"/"mono"/"display" (they guess the typeface category and are usually wrong).
 - fontWeights: [{key:"regular"|"medium"|"semibold"|"bold"|..., value:"<style>"}]
 - fontSizes: [{key:"xs"|"sm"|"md"|"lg"|"xl"|"2xl"|..., value:<px>}]
 - textTokens: named "{role}/{size}" (role in {display,heading,title,body,label,caption}); append "-{weight}" when weight is not regular (e.g. body/md-semibold) and "-italic" for italics; regular upright stays unmodified. Each references familyKey/weightKey/sizeKey and lists fromIds. Do NOT output lineHeight or letterSpacing — the plugin fills those.
@@ -66,7 +70,7 @@ TYPOGRAPHY (axes are primitives, never baked into names)
 RULES
 - Use the CONTEXT column (the component / layer / frame a token lives in) to name by PURPOSE, not by value or size. Text: Input/Field/TextArea/Search/Select → body (NOT a heading just because it is large); Button/Tab/Chip/Nav → label; Title/Header/Headline/H2/H3 → heading or title; H1/Hero → display; Caption/Hint/Helper/Footnote/Overline → caption. Color: Button/CTA/Primary/Action → brand; Border/Stroke/Divider → border; Background/Canvas/Overlay → background; Surface/Card/Sheet/Modal → surface; Success/Positive → feedback/success; Error/Danger/Destructive → feedback/danger; Warning/Caution → feedback/warning; Info/Notice → feedback/info; Link → text/link; Disabled/Muted → text/muted; Icon → icon.
 - CONSOLIDATE typography aggressively — aim for a TIGHT set (most systems need ~6–12 text styles total). A text style is family + weight + size ONLY: never emit two styles that differ only in line-height or letter-spacing (pick the most common). Snap near sizes onto a small even scale (e.g. 12,14,16,18,20,24,30,36,48) — do not create a style for every 1–2px difference. Never merge across family, weight, or italic (those are genuinely distinct). Use MERGES as starting candidates.
-- Never put a raw font-family name in a token name (use the family key only to disambiguate a collision).
+- Never put a font-family name in a token NAME. If two families would produce the same token name (same role/size/weight), append a number to the second ("body/md", then "body/md-2").
 - When the context and the raw value disagree, prefer the context.${rulesLine}
 
 THEMING (output ONE set of values — the plugin auto-derives a Dark theme from them; do NOT output dark values yourself)
@@ -81,7 +85,7 @@ Be THOROUGH: scan every color and every text style and propose every reasonable 
 - Reference ONLY names you defined above. NEVER propose merging across font family, weight, or italic — those are distinct styles, not duplicates.${brandLine}
 
 INVENTORY
-COLORS (columns: id hex fillCount strokeCount textCount | context)
+COLORS (columns: id hex opacityPct fillCount strokeCount textCount | context)
 ${colors}
 
 TYPE (columns: id | family | style | sizePx | usage | context)
@@ -91,7 +95,7 @@ MERGES (suggested; columns: id kind memberIds)
 ${merges}
 
 Return JSON exactly like (minified, one line — note the family/step names follow the scale + neutral family above):
-{"colorPrimitives":[{"name":"blue/${ex.mid}","value":"#2d6cdf","fromIds":["c7","c8"]},{"name":"${nf}/${ex.dark}","value":"#1f2937","fromIds":["c1"]}],"semanticColors":[{"name":"brand/primary","alias":"blue/${ex.mid}"},{"name":"text/default","alias":"${nf}/${ex.dark}"}],"fontFamilies":[{"key":"sans","value":"Inter"}],"fontWeights":[{"key":"semibold","value":"Semibold"}],"fontSizes":[{"key":"md","value":16}],"textTokens":[{"name":"body/md","fromIds":["t3"],"familyKey":"sans","weightKey":"semibold","sizeKey":"md"}],"suggestedMerges":[{"kind":"size","from":["body/sm"],"into":"body/md","rationale":"14px and 16px body text serve the same role.","tier":"recommended"},{"kind":"color","from":["blue/${ex.alt}"],"into":"blue/${ex.mid}","rationale":"Both are used for the primary action.","tier":"optional"}]}`
+{"colorPrimitives":[{"name":"blue/${ex.mid}","value":"#2d6cdf","fromIds":["c7","c8"]},{"name":"${nf}/${ex.dark}","value":"#1f2937","fromIds":["c1"]}],"semanticColors":[{"name":"brand/primary","alias":"blue/${ex.mid}"},{"name":"text/default","alias":"${nf}/${ex.dark}"}],"fontFamilies":[{"key":"inter","value":"Inter"}],"fontWeights":[{"key":"semibold","value":"Semibold"}],"fontSizes":[{"key":"md","value":16}],"textTokens":[{"name":"body/md","fromIds":["t3"],"familyKey":"inter","weightKey":"semibold","sizeKey":"md"}],"suggestedMerges":[{"kind":"size","from":["body/sm"],"into":"body/md","rationale":"14px and 16px body text serve the same role.","tier":"recommended"},{"kind":"color","from":["blue/${ex.alt}"],"into":"blue/${ex.mid}","rationale":"Both are used for the primary action.","tier":"optional"}]}`
 }
 
 export type ParseResult = { ok: true; system: DesignSystem } | { ok: false; errors: string[] }
@@ -176,6 +180,29 @@ function validate(data: unknown): ParseResult {
   checkKeys(fontWeights, 'fontWeights')
   checkKeys(fontSizes, 'fontSizes')
 
+  // Reject duplicates. A duplicate axis KEY silently mis-resolves token literals
+  // (the *ByKey Maps below keep only the last), with no downstream guard — unlike
+  // duplicate NAMES, which validateSystem also catches; flagging both here gives a
+  // clearer, earlier error.
+  const reportDupes = (rows: Record<string, unknown>[], prop: 'key' | 'name' | 'value', label: string) => {
+    const seen = new Set<string>()
+    for (const r of rows) {
+      const v = r[prop]
+      if (typeof v !== 'string') continue // a missing/non-string key|name is already flagged
+      if (seen.has(v)) errors.push(`Duplicate ${label} ${prop} "${v}".`)
+      else seen.add(v)
+    }
+  }
+  reportDupes(fontFamilies, 'key', 'fontFamilies')
+  reportDupes(fontWeights, 'key', 'fontWeights')
+  reportDupes(fontSizes, 'key', 'fontSizes')
+  reportDupes(colorPrimitives, 'name', 'colorPrimitives')
+  reportDupes(semanticColors, 'name', 'semanticColors')
+  reportDupes(textTokens, 'name', 'textTokens')
+  // Two keys pointing at the SAME font family (e.g. sans + display both "SF Pro")
+  // is the redundancy that bloats the font/family collection — one key per family.
+  reportDupes(fontFamilies, 'value', 'fontFamilies (same family under two keys)')
+
   const familyByKey = new Map(fontFamilies.map((f) => [String(f.key), String(f.value)]))
   const weightByKey = new Map(fontWeights.map((w) => [String(w.key), String(w.value)]))
   const sizeByKey = new Map(fontSizes.map((s) => [String(s.key), Number(s.value)]))
@@ -250,11 +277,23 @@ function parseSuggestions(raw: unknown, system: DesignSystem): MergeSuggestion[]
     )
     if (!pool.has(into) || !from.length) continue // unresolved survivor or no valid members
     // Font-safety lock: a size merge may only group tokens of the identical
-    // family + weight — never silently change a font (drop if it would).
+    // family + weight + case + decoration — never silently change a font or fold
+    // an uppercase/underlined variant into a plain one. This must match
+    // foldTextTokens' guard exactly, or the UI would show a suggestion that
+    // silently no-ops when toggled on.
     if (kind === 'size') {
       const tok = new Map(system.textTokens.map((t) => [t.name, t]))
       const keep = tok.get(into)!
-      if (!from.every((n) => tok.get(n)!.fontFamily === keep.fontFamily && tok.get(n)!.fontStyle === keep.fontStyle)) continue
+      const sameStyle = (n: string) => {
+        const t = tok.get(n)!
+        return (
+          t.fontFamily === keep.fontFamily &&
+          t.fontStyle === keep.fontStyle &&
+          t.textCase === keep.textCase &&
+          t.textDecoration === keep.textDecoration
+        )
+      }
+      if (!from.every(sameStyle)) continue
     }
     out.push({
       id: `s${out.length}`,

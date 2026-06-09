@@ -87,41 +87,61 @@ export async function extractInventory(
     if (value && arr.length < cap && !arr.includes(value)) arr.push(value)
   }
 
-  function addColor(hex: string, opacity: number, role: 'fill' | 'stroke' | 'text', sample: string, contexts: string[]) {
+  function addColor(hex: string, opacity: number, role: 'fill' | 'stroke' | 'text' | 'gradient', sample: string, contexts: string[]) {
     // Identity includes the opacity bucket (rounded to whole percent — fine for
     // design, where sub-1% opacity differences are imperceptible), so the same
     // hue used at different opacities (e.g. #060606 at 90% / 60%) is distinct.
     const key = `${hex}|${Math.round(opacity * 100)}`
     let entry = colorMap.get(key)
     if (!entry) {
-      entry = { id: `c${colorSeq++}`, hex, opacity, usage: { fill: 0, stroke: 0, text: 0 }, samples: [], contexts: [], pages: [] }
+      entry = { id: `c${colorSeq++}`, hex, opacity, usage: { fill: 0, stroke: 0, text: 0, gradient: 0 }, samples: [], contexts: [], pages: [] }
       colorMap.set(key, entry)
     }
-    entry.usage[role]++
+    entry.usage[role] = (entry.usage[role] ?? 0) + 1
     pushUnique(entry.samples, sample)
     for (const c of contexts) pushUnique(entry.contexts!, c)
     pushUnique(entry.pages!, activePage, 12)
   }
 
-  // Only SOLID paints contribute palette colors. Gradient stops are deliberately
-  // ignored: their in-between hues and near-transparent stops polluted the
-  // palette and inflated usage counts — every stop counted as another `fill`,
-  // which skewed brand detection (brand = the most-used chromatic). Figma also
-  // has no gradient variable type, so there is nothing to bind them to anyway.
-  function collectPaints(paints: readonly Paint[], role: 'fill' | 'stroke' | 'text', sample: string, contexts: string[]) {
+  // SOLID paints contribute palette colors at their fill/stroke/text usage.
+  // GRADIENT paints contribute each stop's color too (so a gradient-heavy design
+  // doesn't leave most of its colors unprocessed) — but via collectGradient, which
+  // books them under the `gradient` usage bucket. That bucket is excluded from
+  // brand/role scoring, so capturing stops can't re-introduce the old bug where
+  // every stop counted as a `fill` and skewed brand detection.
+  // `mult` is the node's own layer opacity (node.opacity), folded into every paint
+  // alpha so a shape made transparent via the layer-opacity slider is tokenized at
+  // its true alpha instead of as opaque.
+  function collectPaints(paints: readonly Paint[], role: 'fill' | 'stroke' | 'text', sample: string, contexts: string[], mult: number) {
     for (const paint of paints) {
       if (paint.visible === false) continue
       if (paint.type === 'SOLID') {
-        addColor(rgbToHex(paint.color), paint.opacity ?? 1, role, sample, contexts)
+        addColor(rgbToHex(paint.color), (paint.opacity ?? 1) * mult, role, sample, contexts)
+      } else if (paint.type === 'GRADIENT_LINEAR' || paint.type === 'GRADIENT_RADIAL' || paint.type === 'GRADIENT_ANGULAR' || paint.type === 'GRADIENT_DIAMOND') {
+        collectGradient(paint, sample, contexts, mult)
       }
     }
   }
 
+  // A gradient's stop colors are real colors worth tokenizing, but a gradient
+  // can't be bound to a variable (Figma's setBoundVariableForPaint is solid-only
+  // and ColorStop.boundVariables is read-only), so we capture them under the
+  // `gradient` usage bucket: they become named primitives + palette tokens, yet —
+  // having zero fill/stroke/text usage — never win a usage-scored role.
+  function collectGradient(paint: GradientPaint, sample: string, contexts: string[], mult: number) {
+    const paintOpacity = (paint.opacity ?? 1) * mult
+    for (const stop of paint.gradientStops) {
+      const alpha = (stop.color.a ?? 1) * paintOpacity
+      if (alpha < 0.05) continue // a near-invisible stop isn't a useful token
+      addColor(rgbToHex(stop.color), alpha, 'gradient', sample, contexts)
+    }
+  }
+
   // Shadow/effect colors are real palette colors too (e.g. tinted shadows).
-  function collectEffects(effects: readonly Effect[], sample: string, contexts: string[]) {
+  function collectEffects(effects: readonly Effect[], sample: string, contexts: string[], mult: number) {
     for (const ef of effects) {
       if ((ef.type === 'DROP_SHADOW' || ef.type === 'INNER_SHADOW') && ef.visible !== false) {
-        addColor(rgbToHex(ef.color), ef.color.a ?? 1, 'fill', sample, contexts)
+        addColor(rgbToHex(ef.color), (ef.color.a ?? 1) * mult, 'fill', sample, contexts)
       }
     }
   }
@@ -132,15 +152,20 @@ export async function extractInventory(
       // not abort the whole scan — skip it and keep going.
       try {
         const contexts = nodeContext(node)
+        // The node's own layer opacity multiplies all of its paints (a 30%-opacity
+        // shape with an opaque fill reads as 30% on canvas). Fold it in so the token
+        // captures the real alpha. Only the node's OWN opacity — a parent frame's
+        // opacity is a composition effect, not part of a child color's identity.
+        const nodeAlpha = 'opacity' in node ? (node as SceneNode & { opacity?: number }).opacity ?? 1 : 1
         // TEXT colors come from per-segment fills below, not node-level fills.
         if (node.type !== 'TEXT' && 'fills' in node && Array.isArray(node.fills)) {
-          collectPaints(node.fills, 'fill', node.name, contexts)
+          collectPaints(node.fills, 'fill', node.name, contexts, nodeAlpha)
         }
         if ('strokes' in node && Array.isArray(node.strokes)) {
-          collectPaints(node.strokes, 'stroke', node.name, contexts)
+          collectPaints(node.strokes, 'stroke', node.name, contexts, nodeAlpha)
         }
         if ('effects' in node && Array.isArray(node.effects)) {
-          collectEffects(node.effects, node.name, contexts)
+          collectEffects(node.effects, node.name, contexts, nodeAlpha)
         }
 
         if (node.type === 'TEXT') {
@@ -155,7 +180,7 @@ export async function extractInventory(
           ])
           for (const seg of segments) {
             if (Array.isArray(seg.fills)) {
-              collectPaints(seg.fills, 'text', node.name, contexts)
+              collectPaints(seg.fills, 'text', node.name, contexts, nodeAlpha)
             }
 
             const roundedSize = Math.round(seg.fontSize * 100) / 100

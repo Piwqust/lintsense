@@ -60,7 +60,10 @@ export interface RawColor {
   id: string // 'c0'
   hex: string // '#2d6cdf'
   opacity: number
-  usage: { fill: number; stroke: number; text: number }
+  // `gradient` counts appearances as a gradient stop. It is deliberately NOT part
+  // of brand/role scoring (colorTotal = fill+stroke+text) — a gradient color is
+  // captured as a token but never skews role detection (see extract.collectGradient).
+  usage: { fill: number; stroke: number; text: number; gradient?: number }
   samples: string[] // node names where it appears
   contexts?: string[] // nearest component/frame names (for purpose-based naming)
   pages?: string[] // page names where it appears (set during extraction)

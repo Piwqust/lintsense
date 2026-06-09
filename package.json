@@ -24,7 +24,8 @@
     "lint": "eslint .",
     "format": "prettier --write \"src/**/*.{ts,tsx}\" \"test/**/*.ts\"",
     "format:check": "prettier --check \"src/**/*.{ts,tsx}\" \"test/**/*.ts\"",
-    "test": "esbuild test/sanity.ts --bundle --platform=node --format=cjs --outfile=dist/sanity.cjs && node dist/sanity.cjs"
+    "test": "esbuild test/sanity.ts --bundle --platform=node --format=cjs --outfile=dist/sanity.cjs && node dist/sanity.cjs",
+    "bench": "esbuild test/bench.ts --bundle --platform=node --format=cjs --outfile=dist/bench.cjs && node dist/bench.cjs"
   },
   "dependencies": {
     "react": "^18.3.1",

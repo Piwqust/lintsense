@@ -6,20 +6,21 @@ import {
   extractOpenAIText,
   openAICompatUrl,
 } from '../src/core/ai'
-import { contrastRatio, deltaE2000, hexToOklch } from '../src/core/color'
+import { contrastRatio, deltaE2000, hexAlpha, hexToOklch, hexToRgba, nearestColorIndex } from '../src/core/color'
 import { clusterAll } from '../src/core/cluster'
 import { estimateResult } from '../src/core/estimate'
 import { buildHeuristicSystem, colorRoleFromContext, roleFromContext, suggestKeyColors } from '../src/core/heuristic'
 import { applyMergeSuggestions } from '../src/core/merge'
 import { deriveDarkMode } from '../src/core/modes'
+import { applyAliases, applyRenames } from '../src/core/overlay'
 import { primitiveNameCandidates, scaleLadder, scaleStep, semanticRoleCandidates, textNameCandidates } from '../src/core/naming'
 import { annotatePages } from '../src/core/pages'
-import { parseSystem } from '../src/core/prompt'
+import { buildPrompt, parseSystem } from '../src/core/prompt'
 import { reconcileText } from '../src/core/reconcile'
 import { groupByHue, groupPrimitives } from '../src/core/ramp'
 import { validateSystem, validateTokenName } from '../src/core/validate'
 import { toDTCG } from '../src/core/export'
-import type { Inventory } from '../src/shared/types'
+import type { DesignSystem, Inventory } from '../src/shared/types'
 
 let failed = 0
 function check(name: string, cond: boolean, detail = '') {
@@ -73,7 +74,7 @@ const inv: Inventory = {
   check('heuristic consolidates neutrals', system.colorPrimitives.some((t) => t.name.startsWith('neutral/')))
   check('heuristic maps white to neutral/0', system.colorPrimitives.some((t) => t.name === 'neutral/0'))
   check('heuristic emits a brand/primary semantic', system.semanticColors.some((s) => s.name === 'brand/primary'))
-  check('heuristic emits font family primitives', system.fontFamilies.length >= 1 && system.fontFamilies[0].key === 'sans')
+  check('heuristic keys a font family by its slugified name (not a fake role)', system.fontFamilies.length >= 1 && system.fontFamilies[0].key === 'inter')
   check('heuristic text tokens use role/size names', system.textTokens.every((t) => /^(display|heading|title|body|label|caption)\//.test(t.name)))
   check('heuristic text tokens carry resolved literals', system.textTokens.every((t) => !!t.fontFamily && t.fontSize > 0))
   check('text token name has no raw font-family words', system.textTokens.every((t) => !/inter|sf-?pro|roboto|arial|helvetica|poetsen/i.test(t.name)))
@@ -522,6 +523,308 @@ const inv: Inventory = {
     { scale: 'numeric', neutralFamily: 'gray' },
   )
   check('dark-mode synthesizes a gray/* dark primitive under numeric', synthNum.colorPrimitives.some((p) => /^gray\//.test(p.name) && hexToOklch(p.value).l < 0.3))
+
+  // === REVIEW-PASS FIXES (2026-06-08) ===========================================
+
+  // --- overlay: a primitive rename cascades into BOTH alias and darkAlias --------
+  {
+    const base: DesignSystem = {
+      colorPrimitives: [
+        { name: 'neutral/0', value: '#ffffff', fromIds: [] },
+        { name: 'neutral/1000', value: '#000000', fromIds: [] },
+      ],
+      semanticColors: [{ name: 'background/canvas', alias: 'neutral/0', darkAlias: 'neutral/1000' }],
+      fontFamilies: [],
+      fontWeights: [],
+      fontSizes: [],
+      textTokens: [],
+    }
+    const renamed = applyRenames(base, { prim: { 'neutral/1000': 'gray/1000' }, sem: {}, text: {} })
+    const role = renamed.semanticColors[0]
+    check('overlay: primitive rename cascades into darkAlias', role.darkAlias === 'gray/1000')
+    check('overlay: light alias still correct after rename', role.alias === 'neutral/0')
+    check('overlay: the primitive itself is renamed', renamed.colorPrimitives.some((p) => p.name === 'gray/1000'))
+    // a dark repoint followed by renaming the repointed primitive also cascades
+    const aliased = applyAliases(base, { light: {}, dark: { 'background/canvas': 'neutral/0' } })
+    const r2 = applyRenames(aliased, { prim: { 'neutral/0': 'white' }, sem: {}, text: {} })
+    check('overlay: a dark repoint survives a later primitive rename', r2.semanticColors[0].darkAlias === 'white')
+    // a single-mode role (no darkAlias) stays undefined — not coerced to a value
+    const noDark = applyRenames({ ...base, semanticColors: [{ name: 'x', alias: 'neutral/0' }] }, { prim: { 'neutral/0': 'white' }, sem: {}, text: {} })
+    check('overlay: a missing darkAlias stays undefined', noDark.semanticColors[0].darkAlias === undefined)
+  }
+
+  // --- parser rejects duplicate axis keys / names --------------------------------
+  {
+    const dupKey = JSON.stringify({
+      colorPrimitives: [{ name: 'blue/500', value: '#2563eb', fromIds: [] }],
+      semanticColors: [{ name: 'brand/primary', alias: 'blue/500' }],
+      fontFamilies: [{ key: 'sans', value: 'Inter' }],
+      fontWeights: [{ key: 'regular', value: 'Regular' }],
+      fontSizes: [{ key: 'md', value: 16 }, { key: 'md', value: 18 }],
+      textTokens: [{ name: 'body/md', familyKey: 'sans', weightKey: 'regular', sizeKey: 'md' }],
+    })
+    const r = parseSystem(dupKey)
+    check('parser rejects a duplicate fontSizes key', !r.ok && r.errors.some((e) => /Duplicate fontSizes key "md"/.test(e)))
+    const dupName = JSON.stringify({
+      colorPrimitives: [
+        { name: 'blue/500', value: '#2563eb', fromIds: [] },
+        { name: 'blue/500', value: '#1d4ed8', fromIds: [] },
+      ],
+      semanticColors: [],
+      textTokens: [],
+    })
+    const rn = parseSystem(dupName)
+    check('parser rejects a duplicate primitive name', !rn.ok && rn.errors.some((e) => /Duplicate colorPrimitives name "blue\/500"/.test(e)))
+  }
+
+  // --- estimate threads key colors + naming preset (matches the real build) ------
+  {
+    const naming = { scale: 'numeric' as const, neutralFamily: 'slate' as const }
+    const keyc = { brand: inv.colors.find((c) => c.id === 'c0')!.hex }
+    const e = estimateResult(inv, [], true, keyc, naming)
+    const real = buildHeuristicSystem(inv, [], keyc, naming)
+    check('estimate primitives match the built system', e.primitives === real.colorPrimitives.length)
+    check('estimate semantic matches (key colors + preset applied)', e.semantic === real.semanticColors.length)
+    check('estimate text matches', e.text === real.textTokens.length)
+  }
+
+  // --- color-merge suggestions never cross opacity -------------------------------
+  {
+    const u = (fill: number) => ({ fill, stroke: 0, text: 0 })
+    const invOp: Inventory = {
+      meta: { pageName: 'Opacity', nodesScanned: 3, scope: 'page' },
+      colors: [
+        { id: 'b1', hex: '#3b82f6', opacity: 1, usage: u(20), samples: [] },
+        { id: 'b2', hex: '#5a93f0', opacity: 1, usage: u(5), samples: [] }, // ΔE ≈5.4 from b1 (in the 2–6 window)
+        { id: 'b3', hex: '#5a93f0', opacity: 0.6, usage: u(8), samples: [] }, // same hue at 60% → an -a60 token
+      ],
+      type: [],
+    }
+    check('precondition: b1/b2 ΔE is inside the (2,6] suggestion window', (() => { const d = deltaE2000('#3b82f6', '#5a93f0'); return d > 2 && d <= 6 })())
+    const sysOp = buildHeuristicSystem(invOp, [])
+    check('opacity variant becomes its own -a60 primitive', sysOp.colorPrimitives.some((p) => /-a60$/.test(p.name)))
+    const colorSug = (sysOp.suggestedMerges ?? []).filter((m) => m.kind === 'color')
+    const isVar = (n: string) => /-a\d+$/.test(n)
+    check('an opaque→opaque color suggestion is still produced', colorSug.some((m) => !isVar(m.into) && m.from.every((f) => !isVar(f))))
+    check('no color suggestion folds across opacity', colorSug.every((m) => m.from.every((f) => isVar(f) === isVar(m.into))))
+  }
+
+  // --- role-merge suggestions stay within a category -----------------------------
+  {
+    // One near-white used as fill+stroke+text is aliased by THREE categories
+    // (background/text/border) — coincidence, not redundancy: must NOT be merged.
+    const white: Inventory = {
+      meta: { pageName: 'White', nodesScanned: 1, scope: 'page' },
+      colors: [{ id: 'w', hex: '#ffffff', opacity: 1, usage: { fill: 30, stroke: 10, text: 12 }, samples: [] }],
+      type: [],
+    }
+    const sysW = buildHeuristicSystem(white, [])
+    const aliasW = sysW.semanticColors.filter((s) => s.alias === sysW.semanticColors[0].alias)
+    check('precondition: ≥2 roles alias the one near-white', aliasW.length >= 2)
+    check('cross-category coincidence is NOT suggested for merge', (sysW.suggestedMerges ?? []).filter((m) => m.kind === 'role').length === 0)
+    // A light gray that qualifies for both background/canvas AND background/subtle
+    // (same category) SHOULD be a recommended fold.
+    const gray: Inventory = {
+      meta: { pageName: 'Gray', nodesScanned: 1, scope: 'page' },
+      colors: [{ id: 'g', hex: '#e8e8e8', opacity: 1, usage: { fill: 30, stroke: 0, text: 0 }, samples: [] }],
+      type: [],
+    }
+    const roleSug = (buildHeuristicSystem(gray, []).suggestedMerges ?? []).filter((m) => m.kind === 'role')
+    check('same-category redundant roles ARE recommended', roleSug.length === 1 && roleSug[0].into.startsWith('background/') && roleSug[0].from.every((n) => n.startsWith('background/')) && roleSug[0].tier === 'recommended')
+  }
+
+  // --- brand threshold: auto fallback prefers vivid, agrees with the Review pre-fill
+  {
+    const u = (fill: number) => ({ fill, stroke: 0, text: 0 })
+    const invBrand: Inventory = {
+      meta: { pageName: 'Brand', nodesScanned: 2, scope: 'page' },
+      colors: [
+        { id: 'muted', hex: '#6b8299', opacity: 1, usage: u(40), samples: [] }, // chromatic but muted (c≈0.044), heavily used
+        { id: 'vivid', hex: '#2563eb', opacity: 1, usage: u(8), samples: [] }, // vivid (c≈0.21), less used
+      ],
+      type: [],
+    }
+    const sysB = buildHeuristicSystem(invBrand, [])
+    const brandRole = sysB.semanticColors.find((s) => s.name === 'brand/primary')
+    const vividPrim = sysB.colorPrimitives.find((p) => p.fromIds.includes('vivid'))
+    check('auto brand prefers the vivid color over a more-used muted tint', !!brandRole && !!vividPrim && brandRole!.alias === vividPrim!.name)
+    check('suggestKeyColors brand agrees with the auto brand (both vivid)', suggestKeyColors(invBrand).brand === 'vivid')
+  }
+
+  // --- size-merge suggestion respects case/decoration (parity with foldTextTokens) -
+  {
+    const mk = (extra: object) => JSON.stringify({
+      colorPrimitives: [{ name: 'blue/500', value: '#2563eb', fromIds: [] }],
+      semanticColors: [{ name: 'brand/primary', alias: 'blue/500' }],
+      fontFamilies: [{ key: 'sans', value: 'Inter' }],
+      fontWeights: [{ key: 'regular', value: 'Regular' }],
+      fontSizes: [{ key: 'sm', value: 14 }, { key: 'md', value: 15 }],
+      ...extra,
+    })
+    const crossCase = mk({
+      textTokens: [
+        { name: 'label/sm', familyKey: 'sans', weightKey: 'regular', sizeKey: 'sm', textCase: 'UPPER' },
+        { name: 'body/md', familyKey: 'sans', weightKey: 'regular', sizeKey: 'md', textCase: 'ORIGINAL' },
+      ],
+      suggestedMerges: [{ kind: 'size', from: ['label/sm'], into: 'body/md', rationale: 'close', tier: 'optional' }],
+    })
+    const rc = parseSystem(crossCase)
+    check('size merge across textCase is dropped by the parser', rc.ok && (rc.system.suggestedMerges ?? []).every((m) => m.kind !== 'size'))
+    const sameCase = mk({
+      textTokens: [
+        { name: 'body/sm', familyKey: 'sans', weightKey: 'regular', sizeKey: 'sm', textCase: 'ORIGINAL' },
+        { name: 'body/md', familyKey: 'sans', weightKey: 'regular', sizeKey: 'md', textCase: 'ORIGINAL' },
+      ],
+      suggestedMerges: [{ kind: 'size', from: ['body/sm'], into: 'body/md', rationale: 'close', tier: 'optional' }],
+    })
+    const rs = parseSystem(sameCase)
+    check('size merge with matching case/decoration is kept', rs.ok && (rs.system.suggestedMerges ?? []).some((m) => m.kind === 'size'))
+  }
+
+  // --- context naming: container names no longer hijack the text role ------------
+  check('context "Section" no longer forces a heading', roleFromContext(['Section']) !== 'heading')
+  check('context "Banner" no longer forces a display', roleFromContext(['Banner']) !== 'display')
+  check('explicit heading words still map to heading', roleFromContext(['Card Title']) === 'heading' && roleFromContext(['Page Header']) === 'heading')
+  check('input context still maps to body', roleFromContext(['Input Field']) === 'body')
+
+  // --- gradient stop colors are processed as tokens but never skew brand ---------
+  // (extract.collectGradient books gradient stops under the `gradient` usage bucket,
+  // which is excluded from colorTotal — so they become primitives + palette roles
+  // yet can't win a usage-scored role and re-introduce the old brand-skew bug.)
+  {
+    const invGrad: Inventory = {
+      meta: { pageName: 'Gradients', nodesScanned: 2, scope: 'page' },
+      colors: [
+        { id: 'solid', hex: '#2563eb', opacity: 1, usage: { fill: 25, stroke: 0, text: 0 }, samples: [] }, // real brand
+        { id: 'gstop', hex: '#ec4899', opacity: 1, usage: { fill: 0, stroke: 0, text: 0, gradient: 9 }, samples: [] }, // gradient-only
+      ],
+      type: [],
+    }
+    const sysG = buildHeuristicSystem(invGrad, [])
+    const gstopPrim = sysG.colorPrimitives.find((p) => p.fromIds.includes('gstop'))
+    const solidPrim = sysG.colorPrimitives.find((p) => p.fromIds.includes('solid'))
+    check('gradient-only color is still captured as a primitive', !!gstopPrim)
+    check('gradient-only color gets a semantic role (reachable, not orphaned)', !!gstopPrim && sysG.semanticColors.some((s) => s.alias === gstopPrim!.name))
+    const brand = sysG.semanticColors.find((s) => s.name === 'brand/primary')
+    check('brand is the solid color, not the gradient stop (no usage skew)', !!brand && !!solidPrim && brand!.alias === solidPrim!.name)
+    check('suggestKeyColors ignores gradient-only colors for brand', suggestKeyColors(invGrad).brand === 'solid')
+  }
+
+  // --- font family keys: slugified font name, deduped, stable, never misclassified
+  {
+    const mkT = (id: string, fam: string, style: string, size: number, usage: number) => ({
+      id, fontFamily: fam, fontStyle: style, fontSize: size,
+      lineHeight: { unit: 'AUTO' } as const, letterSpacing: { unit: 'PERCENT', value: 0 } as const,
+      textCase: 'ORIGINAL', textDecoration: 'NONE', usage, samples: [] as string[],
+    })
+    const invFonts: Inventory = {
+      meta: { pageName: 'Fonts', nodesScanned: 5, scope: 'page' },
+      colors: [],
+      type: [
+        mkT('a', 'SF Pro', 'Regular', 16, 30), // body
+        mkT('b', 'SF Pro', 'Bold', 32, 5), // large heading, SAME family → must not become a 2nd key
+        mkT('c', 'PoetsenOne', 'Regular', 40, 4),
+        mkT('d', 'SF Compact', 'Regular', 14, 8), // must NOT be labeled "mono"
+        mkT('e', 'SF Compact Rounded', 'Regular', 12, 6), // must NOT be labeled "serif"
+      ],
+    }
+    const sysF = buildHeuristicSystem(invFonts, [])
+    const keys = sysF.fontFamilies.map((f) => f.key)
+    const valOf = new Map(sysF.fontFamilies.map((f) => [f.key, f.value]))
+    check('font family key is the slugified font name', valOf.get('sf-pro') === 'SF Pro' && valOf.get('sf-compact-rounded') === 'SF Compact Rounded')
+    check('a sans font is never mislabeled serif/mono/display', !keys.some((k) => ['serif', 'mono', 'display', 'sans-alt'].includes(k)))
+    check('one key per distinct family (4 fonts → 4 keys, SF Pro once)', sysF.fontFamilies.length === 4 && new Set(keys).size === 4 && sysF.fontFamilies.filter((f) => f.value === 'SF Pro').length === 1)
+    // STABLE across scan order — the same font yields the same key regardless of order.
+    const reversed: Inventory = { ...invFonts, type: [...invFonts.type].reverse() }
+    const keyForSFPro = (s: typeof sysF) => s.fontFamilies.find((f) => f.value === 'SF Pro')!.key
+    check('family key is stable across scan order (no re-run proliferation)', keyForSFPro(sysF) === 'sf-pro' && keyForSFPro(buildHeuristicSystem(reversed, [])) === 'sf-pro')
+    // Cross-family token-name collision disambiguates with a number, never the font name.
+    const invCollide: Inventory = {
+      meta: { pageName: 'Collide', nodesScanned: 2, scope: 'page' },
+      colors: [],
+      type: [mkT('x', 'SF Pro', 'Regular', 16, 20), mkT('y', 'SF Compact', 'Regular', 16, 5)],
+    }
+    const colNames = buildHeuristicSystem(invCollide, []).textTokens.map((t) => t.name)
+    check('cross-family token collision uses a numeric suffix, not the font name', colNames.length === 2 && colNames.every((n) => !/sf-pro|sf-compact/.test(n)) && colNames.some((n) => /-2$/.test(n)))
+  }
+
+  // parser rejects two keys mapping to the SAME family (the sans+display=SF Pro bloat)
+  {
+    const dupVal = JSON.stringify({
+      colorPrimitives: [],
+      semanticColors: [],
+      fontFamilies: [{ key: 'sans', value: 'SF Pro' }, { key: 'display', value: 'SF Pro' }],
+      fontWeights: [{ key: 'regular', value: 'Regular' }],
+      fontSizes: [{ key: 'md', value: 16 }],
+      textTokens: [{ name: 'body/md', familyKey: 'sans', weightKey: 'regular', sizeKey: 'md' }],
+    })
+    const rdv = parseSystem(dupVal)
+    check('parser rejects two font keys mapping to the same family', !rdv.ok && rdv.errors.some((e) => /same family under two keys/i.test(e)))
+  }
+
+  // === TRANSPARENCY / OPACITY (end-to-end) ======================================
+
+  // hexToRgba / hexAlpha decode the 8-digit value a COLOR variable stores. The
+  // padStart in the heuristic means single-digit alpha bytes survive.
+  check('hexToRgba decodes 60% alpha', approx(hexToRgba('#06060699').a, 0.6, 0.01))
+  check('hexToRgba: 6-digit value is opaque', hexToRgba('#ffffff').a === 1)
+  check('hexAlpha: ~2% alpha (byte 05)', approx(hexAlpha('#00000005'), 0.0196, 0.005))
+  check('hexAlpha: full alpha byte ff = 1', hexAlpha('#ffffffff') === 1)
+  check('hexToRgba keeps the RGB triplet', (() => { const c = hexToRgba('#3b82f699'); return approx(c.r, 0x3b / 255) && approx(c.g, 0x82 / 255) && approx(c.b, 0xf6 / 255) })())
+
+  // nearestColorIndex: opacity gate + ΔE-tie alpha tie-break (the mis-bind bug).
+  check('nearest match: never binds across opacity buckets', nearestColorIndex([{ hex: '#ffffff', alpha: 1 }], '#ffffff', 0.5, 2) === -1)
+  check('nearest match: binds same hue at matching alpha', nearestColorIndex([{ hex: '#3b82f6', alpha: 0.6 }], '#3b82f6', 0.6, 2) === 0)
+  check('nearest match: ΔE tie → closer alpha wins', nearestColorIndex([{ hex: '#3b82f6', alpha: 0.6 }, { hex: '#3b82f6', alpha: 0.63 }], '#3b82f6', 0.61, 2) === 0)
+  check('nearest match: respects the ΔE threshold', nearestColorIndex([{ hex: '#ff0000', alpha: 1 }], '#00ff00', 1, 2) === -1)
+
+  // AI prompt MUST carry opacity, or the model can't see (and so drops) transparency.
+  {
+    const invT: Inventory = {
+      meta: { pageName: 'T', nodesScanned: 2, scope: 'page' },
+      colors: [
+        { id: 'c0', hex: '#060606', opacity: 1, usage: { fill: 5, stroke: 0, text: 0 }, samples: [] },
+        { id: 'c1', hex: '#060606', opacity: 0.6, usage: { fill: 3, stroke: 0, text: 0 }, samples: [] },
+      ],
+      type: [],
+    }
+    const prompt = buildPrompt(invT, [])
+    check('prompt legend declares the opacityPct column', /opacityPct/.test(prompt))
+    check('prompt row carries the 100% opacity', /c0 #060606 100 /.test(prompt))
+    check('prompt row carries the 60% opacity (AI can now see it)', /c1 #060606 60 /.test(prompt))
+  }
+
+  // Heuristic → variable-value round-trip: a 60% color becomes an -a60 primitive
+  // whose 8-digit value decodes back to alpha 0.6 (what apply writes to the var).
+  {
+    const invH: Inventory = {
+      meta: { pageName: 'H', nodesScanned: 1, scope: 'page' },
+      colors: [{ id: 'c0', hex: '#060606', opacity: 0.6, usage: { fill: 4, stroke: 0, text: 0 }, samples: [] }],
+      type: [],
+    }
+    const prim = buildHeuristicSystem(invH, []).colorPrimitives.find((p) => /-a60$/.test(p.name))
+    check('heuristic emits an -a60 primitive for a 60% color', !!prim)
+    check('its value is 8-digit and decodes to alpha 0.6', !!prim && /^#[0-9a-f]{8}$/i.test(prim.value) && approx(hexToRgba(prim.value).a, 0.6, 0.01))
+  }
+
+  // Dark mode must NOT invert or drop a transparent primitive — a scrim keeps its
+  // alpha/hue across themes (modes.isOpaque excludes 8-digit values).
+  {
+    const themed = deriveDarkMode({
+      colorPrimitives: [
+        { name: 'neutral/0', value: '#ffffff', fromIds: [] },
+        { name: 'neutral/1000-a60', value: '#00000099', fromIds: [] },
+      ],
+      semanticColors: [
+        { name: 'background/canvas', alias: 'neutral/0' },
+        { name: 'overlay/scrim', alias: 'neutral/1000-a60' },
+      ],
+      fontFamilies: [], fontWeights: [], fontSizes: [], textTokens: [],
+    })
+    const scrim = themed.semanticColors.find((s) => s.name === 'overlay/scrim')!
+    check('dark mode keeps the transparent scrim on its alpha primitive', (scrim.darkAlias ?? scrim.alias) === 'neutral/1000-a60')
+    check('dark mode did not synthesize a duplicate of the alpha primitive', themed.colorPrimitives.filter((p) => p.value.toLowerCase() === '#00000099').length === 1)
+  }
 
   console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
   process.exit(failed === 0 ? 0 : 1)

@@ -37,12 +37,34 @@ function groupsFromUnionFind<T>(items: T[], uf: UnionFind): T[][] {
   return [...buckets.values()]
 }
 
+// Keep the UI responsive on large palettes WITHOUT drowning in timer overhead.
+// setTimeout(0) is clamped to ~4ms in browsers and ~15ms by the Windows system
+// timer, so yielding every fixed N ops made a 1000-color scan spend ~24x longer
+// in timer waits than in actual ΔE compute (≈7.6s vs ≈0.3s). Yielding on ELAPSED
+// TIME instead caps both the freeze length (≤ ~12ms between yields) and the total
+// number of yields (≈ compute_ms / 12), so overhead stays negligible. The clock is
+// only sampled every CHECK_EVERY ops so Date.now() isn't called per pair.
+const YIELD_AFTER_MS = 12
+const CHECK_EVERY = 2000
+function makeYielder() {
+  let ops = 0
+  let last = Date.now()
+  return async (): Promise<void> => {
+    if (++ops < CHECK_EVERY) return
+    ops = 0
+    if (Date.now() - last > YIELD_AFTER_MS) {
+      await new Promise((r) => setTimeout(r, 0))
+      last = Date.now()
+    }
+  }
+}
+
 export async function clusterColors(inventory: Inventory, threshold = DEFAULT_DELTA_E): Promise<MergeGroup[]> {
   const colors = inventory.colors
   const uf = new UnionFind(colors.length)
   const distance: number[][] = colors.map(() => [])
 
-  let ops = 0
+  const yield_ = makeYielder()
   for (let i = 0; i < colors.length; i++) {
     for (let j = i + 1; j < colors.length; j++) {
       const d = deltaE2000(colors[i].hex, colors[j].hex)
@@ -51,12 +73,8 @@ export async function clusterColors(inventory: Inventory, threshold = DEFAULT_DE
       // hue stay distinct tokens (their ΔE on the opaque hex is 0).
       const sameAlpha = Math.round(colors[i].opacity * 100) === Math.round(colors[j].opacity * 100)
       if (d < threshold && sameAlpha) uf.union(i, j)
-      
-      ops++
-      if (ops > 1000) {
-        await new Promise(r => setTimeout(r, 0))
-        ops = 0
-      }
+
+      await yield_()
     }
   }
 
@@ -87,7 +105,7 @@ export async function clusterType(inventory: Inventory, sizeTolerance = DEFAULT_
   const tokens = inventory.type
   const uf = new UnionFind(tokens.length)
 
-  let ops = 0
+  const yield_ = makeYielder()
   for (let i = 0; i < tokens.length; i++) {
     for (let j = i + 1; j < tokens.length; j++) {
       const a = tokens[i]
@@ -105,11 +123,7 @@ export async function clusterType(inventory: Inventory, sizeTolerance = DEFAULT_
         uf.union(i, j)
       }
 
-      ops++
-      if (ops > 5000) {
-        await new Promise(r => setTimeout(r, 0))
-        ops = 0
-      }
+      await yield_()
     }
   }
 

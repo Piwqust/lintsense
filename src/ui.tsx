@@ -15,6 +15,7 @@ import { applyMergeSuggestions } from './core/merge'
 import { deriveDarkMode } from './core/modes'
 import { primitiveNameCandidates, semanticRoleCandidates, textNameCandidates } from './core/naming'
 import { annotatePages } from './core/pages'
+import { applyAliases, applyRenames, type AliasOverrides, type ModeKey, type RenameMaps } from './core/overlay'
 import { buildPrompt, parseSystem } from './core/prompt'
 import { reconcileText } from './core/reconcile'
 import { groupByHue, groupPrimitives } from './core/ramp'
@@ -75,7 +76,6 @@ const SAMPLE = 'The quick brown fox'
 
 type Stage = 'scan' | 'review' | 'generate' | 'refine' | 'done'
 type KeyRole = 'brand' | 'background' | 'text'
-type ModeKey = 'light' | 'dark'
 const KEY_ROLES: KeyRole[] = ['brand', 'background', 'text']
 // Four rail nodes; `done` maps past the last so every step reads complete. The
 // Generate step hosts the AI prompt; Instant draft skips it straight to Refine
@@ -108,37 +108,6 @@ function redactSettings(s: PluginSettings): Partial<PluginSettings> {
   const copy: Partial<PluginSettings> = { ...s }
   delete copy.apiKey
   return copy
-}
-
-/** A name-keyed rename overlay applied on top of the merged system. Keyed by the
- *  item's canonical (post-merge) name so it survives merge-suggestion toggling. */
-type RenameMaps = { prim: Record<string, string>; sem: Record<string, string>; text: Record<string, string> }
-
-/** Per-mode role→primitive repoint overlays, keyed by canonical role name. */
-type AliasOverrides = { light: Record<string, string>; dark: Record<string, string> }
-
-/** Repoint semantic roles to a chosen primitive (canonical name), per mode.
- *  Applied before renames so a later primitive rename still cascades into the
- *  new alias. */
-function applyAliases(s: DesignSystem, o: AliasOverrides): DesignSystem {
-  return {
-    ...s,
-    semanticColors: s.semanticColors.map((c) => ({
-      ...c,
-      alias: o.light[c.name] ?? c.alias,
-      darkAlias: o.dark[c.name] ?? c.darkAlias,
-    })),
-  }
-}
-
-function applyRenames(s: DesignSystem, r: RenameMaps): DesignSystem {
-  const pm = (n: string) => r.prim[n] ?? n // primitive renames cascade into aliases
-  return {
-    ...s,
-    colorPrimitives: s.colorPrimitives.map((p) => ({ ...p, name: pm(p.name) })),
-    semanticColors: s.semanticColors.map((c) => ({ ...c, name: r.sem[c.name] ?? c.name, alias: pm(c.alias) })),
-    textTokens: s.textTokens.map((tk) => ({ ...tk, name: r.text[tk.name] ?? tk.name })),
-  }
 }
 
 function App() {
@@ -465,6 +434,8 @@ function App() {
                 accepted={accepted}
                 semantic={semanticAtScan}
                 scale={settings.scale}
+                neutralFamily={settings.neutralFamily}
+                keyHexes={keyHexes}
                 onToggle={(id) => setAccepted((a) => ({ ...a, [id]: !a[id] }))}
                 onAcceptAll={(v) => setAccepted(Object.fromEntries(groups.map((g) => [g.id, v])))}
                 acceptedGroups={acceptedGroups}
@@ -729,6 +700,8 @@ function Review(props: {
   accepted: Record<string, boolean>
   semantic: boolean
   scale: PluginSettings['scale']
+  neutralFamily: PluginSettings['neutralFamily']
+  keyHexes: KeyColors
   acceptedGroups: MergeGroup[]
   keyColors: Partial<Record<KeyRole, string>>
   activeRole: KeyRole
@@ -739,12 +712,17 @@ function Review(props: {
   onInstant: () => void
   onGenerateAI: () => void
 }) {
-  const { t, inventory, groups, accepted, semantic, scale, acceptedGroups, keyColors, activeRole, setActiveRole, onAssignColor, onToggle, onAcceptAll, onInstant, onGenerateAI } = props
+  const { t, inventory, groups, accepted, semantic, scale, neutralFamily, keyHexes, acceptedGroups, keyColors, activeRole, setActiveRole, onAssignColor, onToggle, onAcceptAll, onInstant, onGenerateAI } = props
   const hexOf = (id?: string) => (id ? inventory.colors.find((c) => c.id === id)?.hex : undefined)
   const colorById = useMemo(() => new Map(inventory.colors.map((c) => [c.id, c])), [inventory])
   const typeById = useMemo(() => new Map(inventory.type.map((tk) => [tk.id, tk])), [inventory])
   const hueGroups = useMemo(() => groupByHue(inventory.colors, scale), [inventory, scale])
-  const est = useMemo(() => estimateResult(inventory, acceptedGroups, semantic), [inventory, acceptedGroups, semantic])
+  // Pass the same key colors + naming preset the Instant-draft builder uses, so
+  // the estimate matches what Generate emits (not a default-tailwind guess).
+  const est = useMemo(
+    () => estimateResult(inventory, acceptedGroups, semantic, keyHexes, { scale, neutralFamily }),
+    [inventory, acceptedGroups, semantic, keyHexes, scale, neutralFamily],
+  )
   const pageStats = useMemo(() => {
     const pages = inventory.meta.pages ?? []
     if (pages.length <= 1) return []

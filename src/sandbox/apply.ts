@@ -2,18 +2,8 @@
 //   "Primitives" — raw color + typography-axis variables, hidden from publishing
 //   "Semantic"   — color aliases + paint styles + text styles bound to the axes
 
-import { deltaE2000 } from '../core/color'
+import { deltaE2000, hexAlpha, hexToRgba, nearestColorIndex } from '../core/color'
 import type { ApplyOptions, DesignSystem, ApplyResult, PreviewResult, TextToken } from '../shared/types'
-
-function hexToRgba(hex: string): RGBA {
-  const clean = hex.replace('#', '')
-  return {
-    r: parseInt(clean.slice(0, 2), 16) / 255,
-    g: parseInt(clean.slice(2, 4), 16) / 255,
-    b: parseInt(clean.slice(4, 6), 16) / 255,
-    a: clean.length >= 8 ? parseInt(clean.slice(6, 8), 16) / 255 : 1,
-  }
-}
 
 function rgbToHex(c: RGB): string {
   const h = (x: number) => Math.round(x * 255).toString(16).padStart(2, '0')
@@ -107,6 +97,13 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
       result.modes = 1
     }
   }
+
+  // Modes on the collection we don't explicitly write below — most commonly a Dark
+  // mode left over from a prior Light+Dark apply that is now being re-applied as
+  // single-mode. Mirror the Light value into each, so a stale mode never lingers
+  // with old colors and a freshly-created variable doesn't default to transparent
+  // there.
+  const extraModeIds = semantic.modes.map((m) => m.modeId).filter((id) => id !== lightModeId && id !== darkModeId)
 
   const primVarsByName = await variablesByName(primitives.variableIds)
   const semVarsByName = await variablesByName(semantic.variableIds)
@@ -227,6 +224,8 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
         const darkTarget = colorVars.get(sem.darkAlias ?? sem.alias) ?? target
         alias.setValueForMode(darkModeId, figma.variables.createVariableAlias(darkTarget))
       }
+      // Keep any unmanaged/leftover modes consistent with Light (never stale).
+      for (const mid of extraModeIds) alias.setValueForMode(mid, figma.variables.createVariableAlias(target))
       if (!semByPrimitive.has(sem.alias)) semByPrimitive.set(sem.alias, alias)
 
       // Minimize color-style creation: variables are applied directly, so a
@@ -295,8 +294,16 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
   }
 
   // --- rebind existing page layers to the new tokens ---
+  // Rebinding walks arbitrary user nodes across (optionally) every page — the most
+  // failure-prone step. Keep it from throwing past here: the collections/variables/
+  // styles above are already created, so a rebind failure must be reported in
+  // `result`, not discard the whole ApplyResult the UI shows on Done.
   if (options?.rebindLayers ?? true) {
-    await rebindLayers(system, colorVars, semByPrimitive, tokenStyles, options?.mergeDeltaE ?? 2, !!options?.rebindAllPages, result)
+    try {
+      await rebindLayers(system, colorVars, semByPrimitive, tokenStyles, options?.mergeDeltaE ?? 2, !!options?.rebindAllPages, result)
+    } catch (err) {
+      result.errors.push(`Layer rebinding stopped early: ${errMsg(err)}. Tokens were still created.`)
+    }
   }
 
   return result
@@ -310,10 +317,7 @@ export async function previewLayers(system: DesignSystem, options?: ApplyOptions
   const result: PreviewResult = { rebindColors: 0, rebindText: 0, styles: 0 }
   if (!(options?.rebindLayers ?? true)) return result
 
-  const prims = system.colorPrimitives.map((p) => ({
-    hex: p.value,
-    alpha: p.value.length >= 9 ? parseInt(p.value.slice(7, 9), 16) / 255 : 1,
-  }))
+  const prims = system.colorPrimitives.map((p) => ({ hex: p.value, alpha: hexAlpha(p.value) }))
   const threshold = Math.max(options?.mergeDeltaE ?? 2, 1) + 0.5
   // Only count text for families that will actually get a style: apply skips a
   // token whose font variant isn't installed, so preview must too or its count
@@ -342,16 +346,22 @@ export async function previewLayers(system: DesignSystem, options?: ApplyOptions
   if (options?.rebindAllPages) await Promise.all(pages.map((p) => p.loadAsync()))
   for (const page of pages) {
     for (const node of page.findAll(() => true)) {
-      if ('fills' in node && Array.isArray((node as GeometryMixin).fills)) {
-        countPaints((node as GeometryMixin).fills as readonly Paint[], styleIdOf((node as GeometryMixin).fillStyleId))
-      }
-      if ('strokes' in node && Array.isArray((node as GeometryMixin).strokes)) {
-        countPaints((node as GeometryMixin).strokes as readonly Paint[], styleIdOf((node as GeometryMixin).strokeStyleId))
-      }
-      if (hasText && node.type === 'TEXT') {
-        for (const seg of node.getStyledTextSegments(['fontName'])) {
-          if (families.has(seg.fontName.family)) result.rebindText++
+      // Isolate per node (parity with extract + apply): one node that throws on a
+      // paint/segment read must not abort the whole dry run and blank the estimate.
+      try {
+        if ('fills' in node && Array.isArray((node as GeometryMixin).fills)) {
+          countPaints((node as GeometryMixin).fills as readonly Paint[], styleIdOf((node as GeometryMixin).fillStyleId))
         }
+        if ('strokes' in node && Array.isArray((node as GeometryMixin).strokes)) {
+          countPaints((node as GeometryMixin).strokes as readonly Paint[], styleIdOf((node as GeometryMixin).strokeStyleId))
+        }
+        if (hasText && node.type === 'TEXT') {
+          for (const seg of node.getStyledTextSegments(['fontName'])) {
+            if (families.has(seg.fontName.family)) result.rebindText++
+          }
+        }
+      } catch {
+        // skip this node
       }
     }
   }
@@ -368,27 +378,29 @@ interface PrimEntry {
 }
 
 function nearestPrimitive(prims: PrimEntry[], hex: string, threshold: number, alpha: number): PrimEntry | undefined {
-  let best: PrimEntry | undefined
-  let bestD = Infinity
-  for (const p of prims) {
-    if (Math.abs(p.alpha - alpha) > 0.04) continue // match opacity too, not just hue
-    const d = deltaE2000(hex, p.hex)
-    if (d < bestD) {
-      bestD = d
-      best = p
-    }
-  }
-  return best && bestD <= threshold ? best : undefined
+  const i = nearestColorIndex(prims, hex, alpha, threshold)
+  return i === -1 ? undefined : prims[i]
 }
 
 /** Bind a paint's solid color to the nearest color variable, returning the
- *  (possibly new) paint and 1 if a color was newly bound. Gradients are ignored
- *  on purpose: their stops aren't extracted as palette colors, and Figma has no
- *  gradient variable type. Colors already bound to a variable are left as-is. */
+ *  (possibly new) paint and 1 if a color was newly bound. Gradient layers can't
+ *  be rebound — figma.variables.setBoundVariableForPaint accepts SolidPaint only
+ *  and ColorStop.boundVariables is read-only — so they're left as-is even though
+ *  their stop colors ARE now captured as tokens (see extract.collectGradient).
+ *  Colors already bound to a variable are left as-is. */
 function bindPaint(paint: Paint, prims: PrimEntry[], threshold: number): { paint: Paint; count: number } {
   if (paint.type === 'SOLID' && paint.visible !== false && !paint.boundVariables?.color) {
     const best = nearestPrimitive(prims, rgbToHex(paint.color), threshold, paint.opacity ?? 1)
-    if (best) return { paint: figma.variables.setBoundVariableForPaint(paint, 'color', best.v), count: 1 }
+    if (best) {
+      const bound = figma.variables.setBoundVariableForPaint(paint, 'color', best.v)
+      // A COLOR variable's value is RGBA — its alpha IS the token's transparency.
+      // Figma multiplies the paint's own `opacity` on top of that alpha, so a 60%
+      // layer bound to a 60% token would render at 0.36. The variable is the single
+      // source of truth for a transparent token, so neutralize the paint's opacity.
+      // (Opaque tokens keep the layer's opacity untouched — no behavior change.)
+      const fixed = best.alpha < 1 && bound.type === 'SOLID' ? { ...bound, opacity: 1 } : bound
+      return { paint: fixed, count: 1 }
+    }
   }
   return { paint, count: 0 }
 }
@@ -445,7 +457,7 @@ async function rebindLayers(
     .map((p) => ({
       v: semByPrimitive.get(p.name) ?? colorVars.get(p.name),
       hex: p.value,
-      alpha: p.value.length >= 9 ? parseInt(p.value.slice(7, 9), 16) / 255 : 1,
+      alpha: hexAlpha(p.value),
     }))
     .filter((e): e is PrimEntry => !!e.v)
   const threshold = Math.max(mergeDeltaE, 1) + 0.5

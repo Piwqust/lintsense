@@ -24,9 +24,17 @@ import { DEFAULT_NAMING, scaleLadder, scaleStep, type NamingPreset } from './nam
 
 // --- color naming -----------------------------------------------------------
 
+/** Below this OKLCH chroma a color reads as neutral (gray), so it gets a
+ *  neutral/gray family name and is never treated as chromatic. */
+export const NEUTRAL_MAX_CHROMA = 0.04
+/** A brand color should be genuinely VIVID, not a faintly-tinted near-black/white
+ *  that happens to be heavily used. Brand selection (the auto fallback AND the
+ *  Review pre-fill) prefers colors at/above this chroma so the two agree. */
+export const BRAND_MIN_CHROMA = 0.07
+
 export function colorFamily(hex: string): string {
   const { c, h } = hexToOklch(hex)
-  if (c < 0.04) return 'neutral'
+  if (c < NEUTRAL_MAX_CHROMA) return 'neutral'
   if (h < 20 || h >= 335) return 'pink'
   if (h < 45) return 'red'
   if (h < 65) return 'orange'
@@ -83,8 +91,6 @@ function colorTotal(c: RawColor): number {
 
 // --- typography helpers -----------------------------------------------------
 
-const MONO_RE = /mono|code|consol|menlo|courier/i
-
 function slug(s: string): string {
   return s
     .toLowerCase()
@@ -110,8 +116,11 @@ export function roleFromContext(contexts?: string[]): string | null {
   if (/caption|hint|helper|footnote|tooltip|disclaimer|legal|timestamp|overline|eyebrow|meta\b/.test(s)) return 'caption'
   if (/button|btn|\bcta\b|chip|tag|badge|pill|\btab\b|nav|menu|breadcrumb/.test(s)) return 'label'
   if (/input|field|textarea|search|placeholder|select|dropdown|combobox/.test(s)) return 'body'
-  if (/\bh1\b|hero|display|jumbo|banner/.test(s)) return 'display'
-  if (/\bh2\b|\bh3\b|title|header|headline|heading|\bsection\b/.test(s)) return 'heading'
+  // "banner"/"section" are layout CONTAINERS (often Figma's own auto-names), not
+  // text-role signals — a body paragraph inside a frame named "Section" must stay
+  // body, so they're intentionally excluded here.
+  if (/\bh1\b|hero|display|jumbo/.test(s)) return 'display'
+  if (/\bh2\b|\bh3\b|title|header|headline|heading/.test(s)) return 'heading'
   if (/\bh4\b|\bh5\b|\bh6\b|subtitle|subhead|card.?title|list.?title/.test(s)) return 'title'
   if (/body|paragraph|description|content|\btext\b|quote|message|article|prose/.test(s)) return 'body'
   if (/\blabel\b|form.?label/.test(s)) return 'label'
@@ -179,9 +188,9 @@ export function suggestKeyColors(inventory: Inventory): { brand?: string; backgr
   const isNeutral = (c: RawColor) => colorFamily(c.hex) === 'neutral'
   const lum = (c: RawColor) => hexToOklch(c.hex).l
   const neutrals = inventory.colors.filter(isNeutral)
-  // Brand should be a VIVID color, not a faintly-tinted near-black/near-white that
-  // happens to be heavily used — require real chroma (above the neutral threshold).
-  const vivid = inventory.colors.filter((c) => hexToOklch(c.hex).c >= 0.07)
+  // Brand should be a VIVID color (see BRAND_MIN_CHROMA) — the auto fallback in
+  // buildHeuristicSystem uses the same preference, so Review's pre-fill agrees.
+  const vivid = inventory.colors.filter((c) => hexToOklch(c.hex).c >= BRAND_MIN_CHROMA)
   const brand = topBy(vivid, colorTotal)
   const background = topBy(neutrals.filter((c) => lum(c) > 0.9), (c) => c.usage.fill)
   const text = topBy(neutrals.filter((c) => lum(c) < 0.4), (c) => c.usage.text)
@@ -266,8 +275,12 @@ export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: Merge
 
   // Brand fallback (when the user didn't pick one): the most-prominent chromatic
   // color by TOTAL usage — brand accents also appear as borders/icons/links.
+  // Prefer a genuinely vivid color (matching the Review pre-fill in
+  // suggestKeyColors), but fall back to any chromatic so a muted palette still
+  // gets a brand rather than none.
   const chromatic = inventory.colors.filter((c) => !isNeutral(c))
-  addRole('brand/primary', topBy(chromatic, colorTotal))
+  const vividChromatic = chromatic.filter((c) => hexToOklch(c.hex).c >= BRAND_MIN_CHROMA)
+  addRole('brand/primary', topBy(vividChromatic, colorTotal) ?? topBy(chromatic, colorTotal))
   addRole('feedback/danger', topBy(chromatic.filter((c) => colorFamily(c.hex) === 'red'), colorTotal))
   addRole('feedback/success', topBy(chromatic.filter((c) => colorFamily(c.hex) === 'green'), colorTotal))
   addRole('feedback/warning', topBy(chromatic.filter((c) => ['amber', 'orange', 'yellow'].includes(colorFamily(c.hex))), colorTotal))
@@ -283,33 +296,22 @@ export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: Merge
     semanticColors.push({ name: uniqueName(group ? `${group}/${dashed}` : `palette/${dashed}`, usedRoles), alias: prim.name })
   }
 
-  // 4. font family primitives (one key per distinct family)
-  const familyStats = new Map<string, { usage: number; maxSize: number }>()
-  for (const t of inventory.type) {
-    const s = familyStats.get(t.fontFamily) ?? { usage: 0, maxSize: 0 }
-    s.usage += t.usage
-    s.maxSize = Math.max(s.maxSize, t.fontSize)
-    familyStats.set(t.fontFamily, s)
-  }
-  const familiesByUsage = [...familyStats.entries()].sort((a, b) => b[1].usage - a[1].usage)
+  // 4. font family primitives — one per DISTINCT family, keyed by the family's OWN
+  // name (slugified). This is accurate (a sans font is never mislabeled "serif" or
+  // "mono" by a name guess), deduped (one key per font — never sans+display both =
+  // SF Pro), and STABLE across runs and scan order (the key depends only on the
+  // family name), so re-applying reuses the same variables instead of piling up new
+  // ones. The key feeds `font/family/{key}`; token NAMES never include it (a
+  // collision disambiguates with a neutral numeric suffix), so the "no raw font
+  // name in a token name" rule still holds.
   const familyKeyOf = new Map<string, string>()
   const fontFamilies: FontFamilyToken[] = []
   const usedFamilyKeys = new Set<string>()
-  let sansAssigned = false
-  let brandAssigned = false
-  for (const [family, stats] of familiesByUsage) {
-    let key: string
-    if (MONO_RE.test(family)) key = 'mono'
-    else if (!sansAssigned) {
-      key = 'sans'
-      sansAssigned = true
-    } else if (!brandAssigned && stats.maxSize >= 28) {
-      key = 'brand'
-      brandAssigned = true
-    } else key = 'sans-alt'
-    key = uniqueName(key, usedFamilyKeys)
-    familyKeyOf.set(family, key)
-    fontFamilies.push({ key, value: family })
+  for (const t of inventory.type) {
+    if (familyKeyOf.has(t.fontFamily)) continue
+    const key = uniqueName(slug(t.fontFamily) || 'font', usedFamilyKeys)
+    familyKeyOf.set(t.fontFamily, key)
+    fontFamilies.push({ key, value: t.fontFamily })
   }
 
   // 5. font weight primitives (one per distinct Figma style string)
@@ -372,18 +374,18 @@ export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: Merge
     .sort((a, b) => b.rep.fontSize - a.rep.fontSize || b.rep.usage - a.rep.usage)
     .map(({ rep, members }) => {
       const sizeKey = sizeKeyOf.get(Math.round(rep.fontSize * 100) / 100)!
-      const famKey = familyKeyOf.get(rep.fontFamily)!
       // Weight (≠ regular) and italic become name modifiers so each weight is a
-      // distinct token; the raw font NAME is never used (only the family key).
+      // distinct token; the raw font NAME is never used.
       const mods: string[] = []
       const wName = weightName(rep.fontStyle)
       if (wName !== 'regular') mods.push(wName)
       if (isItalic(rep.fontStyle)) mods.push('italic')
       let role = `${roleFromContext(rep.contexts) ?? roleBand(rep.fontSize)}/${sizeKey}`
       if (mods.length) role += `-${mods.join('-')}`
-      // On collision (same role/size/weight across families) qualify with the
-      // family KEY (e.g. body/md-brand) — never the raw font name.
-      const base = usedTokenNames.has(role) ? `${role}-${famKey}` : role
+      // Same role/size/weight in two different families collides; disambiguate with
+      // a neutral numeric suffix (uniqueName adds -2/-3) rather than the family key,
+      // which is now the font's own name and must never appear in a token name.
+      const base = role
 
       let lineHeightKey: string | undefined
       if (rep.lineHeight.unit !== 'AUTO') {
@@ -451,15 +453,22 @@ function heuristicSuggestions(
   // keeps a real 50–950 ramp intact (adjacent steps are much farther apart).
   const primUsage = (p: ColorPrimitive) =>
     p.fromIds.reduce((u, id) => u + (colorById.has(id) ? colorTotal(colorById.get(id)!) : 0), 0)
+  const familyOf = (name: string) => name.split('/')[0]
+  const alphaPct = (value: string) => (value.length >= 9 ? Math.round((parseInt(value.slice(7, 9), 16) / 255) * 100) : 100)
+  // Bucket by the NAME's family word (so a preset like `slate` reads correctly in
+  // the rationale) AND by opacity — an opacity variant (slate/600-a60) must never
+  // be proposed for merge into its opaque sibling (their ΔE on the opaque hex is 0,
+  // so they'd otherwise always "match"), which would silently drop the alpha token.
   const byFamily = new Map<string, ColorPrimitive[]>()
   for (const p of colorPrimitives) {
-    const fam = colorFamily(p.value)
-    ;(byFamily.get(fam) ?? byFamily.set(fam, []).get(fam)!).push(p)
+    const k = `${familyOf(p.name)}|${alphaPct(p.value)}`
+    ;(byFamily.get(k) ?? byFamily.set(k, []).get(k)!).push(p)
   }
-  for (const [fam, prims] of byFamily) {
+  for (const prims of byFamily.values()) {
     if (prims.length < 2) continue
     const sorted = [...prims].sort((a, b) => primUsage(b) - primUsage(a))
     const into = sorted[0]
+    const fam = familyOf(into.name)
     for (const p of sorted.slice(1)) {
       const d = deltaE2000(into.value, p.value)
       if (d > 2 && d <= 6) {
@@ -505,20 +514,26 @@ function heuristicSuggestions(
     }
   }
 
-  // roles: two+ roles aliasing the SAME primitive are redundant — recommend
-  // keeping the first and folding the rest.
+  // roles: two+ roles in the SAME category aliasing the SAME primitive are
+  // genuinely redundant (e.g. two background/* on one gray) — recommend folding.
+  // Roles in DIFFERENT categories that happen to share a value (background/canvas
+  // and text/on-inverse are both the page white) are NOT redundant — they're
+  // distinct roles that coincide, and folding one into the other would delete a
+  // legitimate role — so they're keyed apart and never suggested.
+  const categoryOf = (name: string) => name.split('/')[0]
   const byAlias = new Map<string, SemanticColor[]>()
   for (const s of semanticColors) {
-    ;(byAlias.get(s.alias) ?? byAlias.set(s.alias, []).get(s.alias)!).push(s)
+    const k = `${s.alias}|${categoryOf(s.name)}`
+    ;(byAlias.get(k) ?? byAlias.set(k, []).get(k)!).push(s)
   }
-  for (const [alias, roles] of byAlias) {
+  for (const roles of byAlias.values()) {
     if (roles.length < 2) continue
     out.push({
       id: nextId(),
       kind: 'role',
       from: roles.slice(1).map((r) => r.name),
       into: roles[0].name,
-      rationale: `${roles.map((r) => r.name).join(', ')} all map to ${alias}.`,
+      rationale: `${roles.map((r) => r.name).join(', ')} all map to ${roles[0].alias}.`,
       tier: 'recommended',
     })
   }
