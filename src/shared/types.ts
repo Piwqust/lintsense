@@ -232,6 +232,9 @@ export interface ApplyOptions {
   /** Create a paint style per semantic token. Off by default — variables are
    *  applied directly, so styles are mostly legacy and add clutter. */
   createStyles?: boolean
+  /** Developer mode: after applying, re-read the document and return a
+   *  VerifySnapshot so the work can be independently audited. */
+  devMode?: boolean
 }
 
 /** Read-only dry run shown before Apply: how many layers/styles would change. */
@@ -258,4 +261,31 @@ export interface ApplyResult {
   /** Remote (library) paint styles that couldn't be bound — they're read-only. */
   skippedRemoteStyles: number
   errors: string[]
+}
+
+// ---------------------------------------------------------------------------
+// Developer mode — independent post-apply verification + system audit
+// ---------------------------------------------------------------------------
+
+/** Re-read of the document AFTER apply (built in the sandbox), used to verify
+ *  that what was written matches what was intended. */
+export interface VerifySnapshot {
+  /** The collections that now exist (Primitives / Semantic) with their sizes. */
+  collections: { name: string; modeCount: number; variableCount: number }[]
+  /** Every variable read back from those collections. */
+  variables: { name: string; type: string; collection: string; hidden: boolean; value?: string }[]
+  /** Color primitives whose written-back value differs from what was intended
+   *  (catches setValueForMode / hex-conversion bugs). */
+  valueMismatches: { name: string; expected: string; actual: string }[]
+  /** Independent re-measurement of the rebind, not an echo of ApplyResult. */
+  rebind: { scannedNodes: number; boundColorPaints: number; unboundMatchable: number }
+  /** Remote (library) styles encountered that couldn't be edited. */
+  remoteStylesSkipped: number
+}
+
+/** A pure system-level audit finding (no figma access needed). */
+export interface AuditFinding {
+  level: 'error' | 'warn' | 'info'
+  code: string
+  message: string
 }

@@ -4,6 +4,7 @@
 
 import { applySystem, previewLayers } from './sandbox/apply'
 import { extractInventory } from './sandbox/extract'
+import { buildVerifySnapshot } from './sandbox/report'
 import type { PluginToUI, UIToPlugin } from './shared/messages'
 import type { PluginSettings } from './shared/types'
 
@@ -37,7 +38,16 @@ figma.ui.onmessage = async (message: UIToPlugin) => {
       }
       case 'apply': {
         const result = await applySystem(message.system, message.options)
-        post({ type: 'apply-result', result })
+        // Dev mode: independently re-read the document so the work can be audited.
+        let verify
+        if (message.options?.devMode) {
+          try {
+            verify = await buildVerifySnapshot(message.system, message.options, result)
+          } catch (err) {
+            result.errors.push(`verify: ${err instanceof Error ? err.message : String(err)}`)
+          }
+        }
+        post({ type: 'apply-result', result, verify })
         break
       }
       case 'preview': {

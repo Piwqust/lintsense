@@ -14,6 +14,7 @@ import { buildHeuristicSystem, suggestKeyColors } from './core/heuristic'
 import { applyMergeSuggestions } from './core/merge'
 import { deriveDarkMode } from './core/modes'
 import { primitiveNameCandidates, semanticRoleCandidates, textNameCandidates } from './core/naming'
+import { auditSystem } from './core/audit'
 import { annotatePages } from './core/pages'
 import { applyAliases, applyRenames, type AliasOverrides, type ModeKey, type RenameMaps } from './core/overlay'
 import { buildPrompt, parseSystem } from './core/prompt'
@@ -22,7 +23,7 @@ import { groupByHue, groupPrimitives } from './core/ramp'
 import { validateSystem } from './core/validate'
 import { generateSystem } from './ui/aiClient'
 import type { PluginToUI, UIToPlugin } from './shared/messages'
-import type { ApplyResult, DesignSystem, Inventory, KeyColors, MergeGroup, MergeSuggestion, PluginSettings, PreviewResult, ScanScope } from './shared/types'
+import type { ApplyResult, DesignSystem, Inventory, KeyColors, MergeGroup, MergeSuggestion, PluginSettings, PreviewResult, ScanScope, VerifySnapshot } from './shared/types'
 import {
   CheckIcon,
   ContrastBadge,
@@ -138,6 +139,8 @@ function App() {
   // wrong brand/primary) or swap two roles' colors, separately for Light and Dark.
   const [aliasOverrides, setAliasOverrides] = useState<AliasOverrides>({ light: {}, dark: {} })
   const [result, setResult] = useState<ApplyResult | null>(null)
+  // Developer-mode post-apply verification snapshot (null unless dev mode ran).
+  const [verify, setVerify] = useState<VerifySnapshot | null>(null)
   // Read-only dry run shown in Refine's Apply zone (null = pending/unavailable).
   const [preview, setPreview] = useState<PreviewResult | null>(null)
   // Live scan progress (done/total nodes) for large pages; cleared between runs.
@@ -183,6 +186,7 @@ function App() {
       } else if (msg.type === 'apply-result') {
         setBusy(false)
         setResult(msg.result)
+        setVerify(msg.verify ?? null)
         setStage('done')
       } else if (msg.type === 'settings') {
         // Ignore a late/duplicate load that would clobber edits made meanwhile.
@@ -356,6 +360,7 @@ function App() {
         mergeDeltaE: settings.mergeDeltaE,
         rebindAllPages: inventory?.meta.scope === 'file',
         createStyles: settings.createStyles,
+        devMode: settings.devMode,
       },
     })
   }
@@ -370,6 +375,7 @@ function App() {
     setRenames({ prim: {}, sem: {}, text: {} })
     setAliasOverrides({ light: {}, dark: {} })
     setResult(null)
+    setVerify(null)
     setError(null)
     setPreview(null)
     setScanProgress(null)
@@ -483,7 +489,7 @@ function App() {
               />
             )}
             {stage === 'done' && result && (
-              <Done t={t} result={result} system={finalSystem} devMode={settings.devMode} onReset={reset} onBack={() => setStage('refine')} />
+              <Done t={t} result={result} system={finalSystem} inventory={inventory} verify={verify} settings={settings} devMode={settings.devMode} onReset={reset} onBack={() => setStage('refine')} />
             )}
           </div>
         </>
@@ -1602,11 +1608,33 @@ function Done(props: {
   t: Translator
   result: ApplyResult
   system: DesignSystem | null
+  inventory: Inventory | null
+  verify: VerifySnapshot | null
+  settings: PluginSettings
   devMode: boolean
   onReset: () => void
   onBack: () => void
 }) {
-  const { t, result, system, devMode, onReset, onBack } = props
+  const { t, result, system, inventory, verify, settings, devMode, onReset, onBack } = props
+  // Dev mode: a pure system audit + an assembled JSON report to hand to a
+  // developer for an independent double-check of the applied result.
+  const findings = useMemo(() => (devMode && system ? auditSystem(system, inventory ?? undefined) : []), [devMode, system, inventory])
+  const report = useMemo(
+    () => ({
+      meta: { plugin: 'LintSense', version: '2.0.0', kind: 'apply-report' },
+      settings: redactSettings(settings),
+      inventory,
+      system,
+      apply: result,
+      verify,
+      audit: findings,
+    }),
+    [settings, inventory, system, result, verify, findings],
+  )
+  const errorCount = findings.filter((f) => f.level === 'error').length
+  const warnCount = findings.filter((f) => f.level === 'warn').length
+  const verifyClean = !verify || (verify.valueMismatches.length === 0 && verify.rebind.unboundMatchable === 0)
+  const reportClean = findings.length === 0 && verifyClean
   return (
     <>
       <div className="body">
@@ -1696,6 +1724,43 @@ function Done(props: {
               </div>
             </details>
           </>
+        )}
+
+        {devMode && (
+          <div style={{ marginTop: 16 }}>
+            <Section>{t('devReport')}</Section>
+            <p className="hint" style={{ marginTop: 0 }}>
+              {t('reportHint')}
+            </p>
+            {reportClean ? (
+              <div className="validate ok">
+                <CheckIcon size={13} /> {t('auditClean')}
+              </div>
+            ) : (
+              <>
+                <div className="summary" style={{ marginTop: 4 }}>
+                  {t('auditSummary', { e: errorCount, w: warnCount })}
+                </div>
+                <div style={{ fontSize: 11, lineHeight: 1.6, marginTop: 4 }}>
+                  {verify && verify.valueMismatches.length > 0 && (
+                    <div style={{ color: 'var(--danger)' }}>· {t('verifyMismatch', { n: verify.valueMismatches.length })}</div>
+                  )}
+                  {verify && verify.rebind.unboundMatchable > 0 && (
+                    <div style={{ color: 'var(--warn)' }}>· {t('verifyUnbound', { n: verify.rebind.unboundMatchable })}</div>
+                  )}
+                  {findings.slice(0, 20).map((x, i) => (
+                    <div key={i} style={{ color: x.level === 'error' ? 'var(--danger)' : x.level === 'warn' ? 'var(--warn)' : 'var(--faint)' }}>
+                      · {x.message}
+                    </div>
+                  ))}
+                  {findings.length > 20 && <div className="hint">+{findings.length - 20} more</div>}
+                </div>
+              </>
+            )}
+            <button className="btn" style={{ width: '100%', marginTop: 8 }} onClick={() => copyText(JSON.stringify(report, null, 2))}>
+              <CopyIcon size={14} /> {t('copyReport')}
+            </button>
+          </div>
         )}
       </div>
       <div className="footer">

@@ -20,6 +20,7 @@ import { reconcileText } from '../src/core/reconcile'
 import { groupByHue, groupPrimitives } from '../src/core/ramp'
 import { validateSystem, validateTokenName } from '../src/core/validate'
 import { toDTCG } from '../src/core/export'
+import { auditSystem } from '../src/core/audit'
 import type { DesignSystem, Inventory } from '../src/shared/types'
 
 let failed = 0
@@ -825,6 +826,17 @@ const inv: Inventory = {
     check('dark mode keeps the transparent scrim on its alpha primitive', (scrim.darkAlias ?? scrim.alias) === 'neutral/1000-a60')
     check('dark mode did not synthesize a duplicate of the alpha primitive', themed.colorPrimitives.filter((p) => p.value.toLowerCase() === '#00000099').length === 1)
   }
+
+  // --- developer-mode audit (new) ---
+  check('audit: a clean heuristic system has no errors', auditSystem(system, inv).every((f) => f.level !== 'error'))
+  const dangling: DesignSystem = { ...system, semanticColors: [...system.semanticColors, { name: 'brand/ghost', alias: 'does/not-exist' }] }
+  check('audit: flags a dangling semantic alias', auditSystem(dangling).some((f) => f.code === 'dangling-alias'))
+  const badHex: DesignSystem = { ...system, colorPrimitives: system.colorPrimitives.map((p, i) => (i === 0 ? { ...p, value: 'nope' } : p)) }
+  check('audit: flags an invalid hex value', auditSystem(badHex).some((f) => f.code === 'bad-hex'))
+  const badAxis: DesignSystem = { ...system, textTokens: system.textTokens.map((t, i) => (i === 0 ? { ...t, sizeKey: 'zzz' } : t)) }
+  check('audit: flags a missing axis key', auditSystem(badAxis).some((f) => f.code === 'missing-size-key'))
+  const orphanInv: Inventory = { ...inv, colors: [...inv.colors, { id: 'cX', hex: '#abcabc', opacity: 1, usage: { fill: 1, stroke: 0, text: 0 }, samples: [], pages: [] }] }
+  check('audit: flags uncovered scanned colors', auditSystem(system, orphanInv).some((f) => f.code === 'uncovered-colors'))
 
   console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
   process.exit(failed === 0 ? 0 : 1)
