@@ -15,6 +15,7 @@ import { applyMergeSuggestions } from './core/merge'
 import { deriveDarkMode } from './core/modes'
 import { primitiveNameCandidates, semanticRoleCandidates, textNameCandidates } from './core/naming'
 import { auditSystem } from './core/audit'
+import { normalizeSystem } from './core/normalize'
 import { annotatePages } from './core/pages'
 import { applyAliases, applyRenames, type AliasOverrides, type ModeKey, type RenameMaps } from './core/overlay'
 import { buildPrompt, parseSystem } from './core/prompt'
@@ -250,7 +251,11 @@ function App() {
     [mergedSystem, settings.themeMode, naming],
   )
   const displaySystem = useMemo(() => (themedSystem ? applyAliases(themedSystem, aliasOverrides) : null), [themedSystem, aliasOverrides])
-  const finalSystem = useMemo(() => (displaySystem ? applyRenames(displaySystem, renames) : null), [displaySystem, renames])
+  const finalSystem = useMemo(() => {
+    if (!displaySystem) return null
+    const renamed = applyRenames(displaySystem, renames)
+    return semanticAtScan ? normalizeSystem(renamed, inventory ?? undefined) : renamed
+  }, [displaySystem, renames, semanticAtScan, inventory])
 
   // When a merge folds a primitive away, drop any role override that pointed at
   // it — otherwise applyAliases would repoint the role to a name that no longer
@@ -336,7 +341,7 @@ function App() {
     // tokens; reconcile fills them back from each token's source nodes. This is
     // a no-op for the heuristic path (it already set the same values).
     const reconciled = inventory ? reconcileText(s, inventory) : s
-    const scoped = semanticAtScan ? reconciled : { ...reconciled, semanticColors: [] }
+    const scoped = semanticAtScan ? normalizeSystem(reconciled, inventory ?? undefined) : { ...reconciled, semanticColors: [] }
     // Tag each token with the pages it came from (written to variable/style
     // descriptions on apply) so the system carries a page-by-page breakdown.
     const annotated = inventory ? annotatePages(scoped, inventory) : scoped

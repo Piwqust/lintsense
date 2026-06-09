@@ -21,6 +21,7 @@ import type {
 } from '../shared/types'
 import { deltaE2000, hexToOklch } from './color'
 import { DEFAULT_NAMING, scaleLadder, scaleStep, type NamingPreset } from './naming'
+import { normalizeSystem } from './normalize'
 
 // --- color naming -----------------------------------------------------------
 
@@ -430,7 +431,7 @@ export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: Merge
     })
 
   const suggestedMerges = heuristicSuggestions(colorPrimitives, semanticColors, textTokens, colorById, typeById)
-  return { colorPrimitives, semanticColors, fontFamilies, fontWeights, fontSizes, lineHeights, letterSpacings, textTokens, suggestedMerges }
+  return normalizeSystem({ colorPrimitives, semanticColors, fontFamilies, fontWeights, fontSizes, lineHeights, letterSpacings, textTokens, suggestedMerges }, inventory)
 }
 
 // --- same-purpose merge suggestions (no-AI parity) --------------------------

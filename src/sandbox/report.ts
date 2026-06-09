@@ -3,7 +3,7 @@
 // derived from ApplyResult — it re-measures from the live document so the report
 // can catch write bugs (wrong value, missed rebind, mis-hidden variable).
 
-import { deltaE2000 } from '../core/color'
+import { deltaE2000, hexAlpha } from '../core/color'
 import type { ApplyOptions, ApplyResult, DesignSystem, VerifySnapshot } from '../shared/types'
 
 function ch(x: number): string {
@@ -54,33 +54,84 @@ export async function buildVerifySnapshot(
  *  bound to a variable vs. unbound paints that DO match a primitive (a match the
  *  rebind should have caught — a non-zero count flags a gap to investigate). */
 async function auditRebind(system: DesignSystem, options: ApplyOptions | undefined): Promise<VerifySnapshot['rebind']> {
-  const prims = system.colorPrimitives.map((p) => p.value.slice(0, 7)).filter((h) => /^#[0-9a-fA-F]{6}$/.test(h))
+  const prims = system.colorPrimitives
+    .map((p) => ({ hex: p.value.slice(0, 7), alpha: hexAlpha(p.value) }))
+    .filter((p) => /^#[0-9a-fA-F]{6}$/.test(p.hex))
   const threshold = Math.max(options?.mergeDeltaE ?? 2, 1) + 0.5
   const pages = options?.rebindAllPages ? figma.root.children : [figma.currentPage]
   let scannedNodes = 0
   let boundColorPaints = 0
   let unboundMatchable = 0
+  const checkedStyles = new Set<string>()
+
+  const add = (counts: { bound: number; unbound: number }) => {
+    boundColorPaints += counts.bound
+    unboundMatchable += counts.unbound
+  }
+  const auditStyle = async (id: string) => {
+    if (checkedStyles.has(id)) return
+    checkedStyles.add(id)
+    const style = await figma.getStyleByIdAsync(id)
+    if (!style || style.type !== 'PAINT' || style.remote) return
+    add(countStylePaints((style as PaintStyle).paints, prims, threshold))
+  }
 
   for (const page of pages) {
     if (options?.rebindAllPages) await page.loadAsync()
     for (const node of page.findAll(() => true)) {
       scannedNodes++
-      if (!('fills' in node) || !Array.isArray(node.fills)) continue
-      for (const paint of node.fills as readonly Paint[]) {
-        if (paint.type !== 'SOLID' || paint.visible === false) continue
-        if ((paint as SolidPaint).boundVariables?.color) {
-          boundColorPaints++
-          continue
+      if ('fills' in node && Array.isArray(node.fills)) {
+        const sid = styleIdOf((node as GeometryMixin).fillStyleId)
+        if (sid) {
+          await auditStyle(sid)
+        } else {
+          add(countPaints(node.fills as readonly Paint[], prims, threshold))
         }
-        const hex = rgbToHex6(paint.color)
-        let best = Infinity
-        for (const ph of prims) {
-          const d = deltaE2000(hex, ph)
-          if (d < best) best = d
+      }
+      if ('strokes' in node && Array.isArray(node.strokes)) {
+        const sid = styleIdOf((node as GeometryMixin).strokeStyleId)
+        if (sid) {
+          await auditStyle(sid)
+        } else {
+          add(countPaints(node.strokes as readonly Paint[], prims, threshold))
         }
-        if (best <= threshold) unboundMatchable++
       }
     }
   }
   return { scannedNodes, boundColorPaints, unboundMatchable }
+}
+
+const WRITABLE_PAINTS = new Set<string>(['SOLID', 'GRADIENT_LINEAR', 'GRADIENT_RADIAL', 'GRADIENT_ANGULAR', 'GRADIENT_DIAMOND', 'IMAGE', 'VIDEO'])
+
+function styleIdOf(value: string | typeof figma.mixed): string | null {
+  return typeof value === 'string' && value !== '' ? value : null
+}
+
+function countPaints(paints: readonly Paint[], prims: { hex: string; alpha: number }[], threshold: number): { bound: number; unbound: number } {
+  if (paints.some((p) => !WRITABLE_PAINTS.has(p.type))) return { bound: 0, unbound: 0 }
+  return countStylePaints(paints, prims, threshold)
+}
+
+function countStylePaints(paints: readonly Paint[], prims: { hex: string; alpha: number }[], threshold: number): { bound: number; unbound: number } {
+  let bound = 0
+  let unbound = 0
+  for (const paint of paints) {
+    if (paint.type !== 'SOLID' || paint.visible === false) continue
+    if ((paint as SolidPaint).boundVariables?.color) {
+      bound++
+    } else if (matchesPrimitive(paint, prims, threshold)) {
+      unbound++
+    }
+  }
+  return { bound, unbound }
+}
+
+function matchesPrimitive(paint: SolidPaint, prims: { hex: string; alpha: number }[], threshold: number): boolean {
+  const hex = rgbToHex6(paint.color)
+  const alpha = paint.opacity ?? 1
+  for (const prim of prims) {
+    if (Math.abs(prim.alpha - alpha) > 0.04) continue
+    if (deltaE2000(hex, prim.hex) <= threshold) return true
+  }
+  return false
 }

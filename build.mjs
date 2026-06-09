@@ -17,7 +17,7 @@ const htmlInlinePlugin = {
       const js = result.outputFiles?.find((f) => f.path.endsWith('.js'))?.text ?? ''
       const template = await readFile('src/ui.html', 'utf8')
       await mkdir('dist', { recursive: true })
-      await writeFile('dist/ui.html', template.replace('<!--SCRIPT-->', `<script>${js}</script>`))
+      await writeFile('dist/ui.html', template.replace('<!--SCRIPT-->', () => `<script>${js}</script>`))
       console.log('built dist/ui.html')
     })
   },

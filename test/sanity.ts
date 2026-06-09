@@ -14,6 +14,7 @@ import { applyMergeSuggestions } from '../src/core/merge'
 import { deriveDarkMode } from '../src/core/modes'
 import { applyAliases, applyRenames } from '../src/core/overlay'
 import { primitiveNameCandidates, scaleLadder, scaleStep, semanticRoleCandidates, textNameCandidates } from '../src/core/naming'
+import { normalizeSystem } from '../src/core/normalize'
 import { annotatePages } from '../src/core/pages'
 import { buildPrompt, parseSystem } from '../src/core/prompt'
 import { reconcileText } from '../src/core/reconcile'
@@ -213,6 +214,45 @@ const inv: Inventory = {
   check('contrast identical = 1', approx(contrastRatio('#777777', '#777777'), 1, 0.001))
   check('contrast is symmetric', approx(contrastRatio('#2d6cdf', '#ffffff'), contrastRatio('#ffffff', '#2d6cdf')))
   check('dark text on white passes AA', contrastRatio('#1f2430', '#ffffff') >= 4.5)
+
+  // --- final system normalization --------------------------------------------
+  const needsCleanup = normalizeSystem({
+    colorPrimitives: [
+      { name: 'neutral/0', value: '#ffffff', fromIds: ['bg'] },
+      { name: 'neutral/1000', value: '#010101', fromIds: ['ink'] },
+      { name: 'blue/500', value: '#2688f9', fromIds: ['link'] },
+      { name: 'blue/600', value: '#005fcc', fromIds: ['link-aa'] },
+    ],
+    semanticColors: [
+      { name: 'background/canvas', alias: 'neutral/0' },
+      { name: 'text/link', alias: 'blue/500' },
+    ],
+    fontFamilies: [],
+    fontWeights: [],
+    fontSizes: [],
+    textTokens: [],
+  })
+  const cleanupAliases = new Set(needsCleanup.semanticColors.map((s) => s.alias))
+  const normalizedLink = needsCleanup.semanticColors.find((s) => s.name === 'text/link')!
+  const normalizedLinkValue = needsCleanup.colorPrimitives.find((p) => p.name === normalizedLink.alias)!.value
+  check('normalize gives every primitive a semantic alias', needsCleanup.colorPrimitives.every((p) => cleanupAliases.has(p.name)))
+  check(
+    'normalize repoints low-contrast text/link to AA same-family color',
+    normalizedLink.alias.startsWith('blue/') && normalizedLink.alias !== 'blue/500' && contrastRatio(normalizedLinkValue, '#ffffff') >= 4.5,
+  )
+  const darkCovered = normalizeSystem({
+    colorPrimitives: [
+      { name: 'neutral/0', value: '#ffffff', fromIds: [] },
+      { name: 'neutral/1000', value: '#000000', fromIds: [] },
+    ],
+    semanticColors: [{ name: 'background/canvas', alias: 'neutral/0', darkAlias: 'neutral/1000' }],
+    fontFamilies: [],
+    fontWeights: [],
+    fontSizes: [],
+    textTokens: [],
+    modes: ['Light', 'Dark'],
+  })
+  check('normalize treats darkAlias as primitive coverage', darkCovered.semanticColors.length === 1)
 
   // --- hue grouping (new) ---
   const hue = groupByHue(inv.colors)
@@ -846,6 +886,21 @@ const inv: Inventory = {
   check('audit: a clean heuristic system has no errors', auditSystem(system, inv).every((f) => f.level !== 'error'))
   const dangling: DesignSystem = { ...system, semanticColors: [...system.semanticColors, { name: 'brand/ghost', alias: 'does/not-exist' }] }
   check('audit: flags a dangling semantic alias', auditSystem(dangling).some((f) => f.code === 'dangling-alias'))
+  const danglingDark: DesignSystem = { ...system, semanticColors: [{ name: 'background/canvas', alias: system.colorPrimitives[0].name, darkAlias: 'does/not-exist' }] }
+  check('audit: flags a dangling dark semantic alias', auditSystem(danglingDark).some((f) => f.code === 'dangling-alias'))
+  const darkOnly: DesignSystem = {
+    colorPrimitives: [
+      { name: 'neutral/0', value: '#ffffff', fromIds: [] },
+      { name: 'neutral/1000', value: '#000000', fromIds: [] },
+    ],
+    semanticColors: [{ name: 'background/canvas', alias: 'neutral/0', darkAlias: 'neutral/1000' }],
+    fontFamilies: [],
+    fontWeights: [],
+    fontSizes: [],
+    textTokens: [],
+    modes: ['Light', 'Dark'],
+  }
+  check('audit treats darkAlias as semantic coverage', !auditSystem(darkOnly).some((f) => f.code === 'unaliased-primitive'))
   const badHex: DesignSystem = { ...system, colorPrimitives: system.colorPrimitives.map((p, i) => (i === 0 ? { ...p, value: 'nope' } : p)) }
   check('audit: flags an invalid hex value', auditSystem(badHex).some((f) => f.code === 'bad-hex'))
   const badAxis: DesignSystem = { ...system, textTokens: system.textTokens.map((t, i) => (i === 0 ? { ...t, sizeKey: 'zzz' } : t)) }

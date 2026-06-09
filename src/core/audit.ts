@@ -17,6 +17,9 @@ export function auditSystem(system: DesignSystem, inventory?: Inventory): AuditF
     if (!primNames.has(s.alias)) {
       f.push({ level: 'error', code: 'dangling-alias', message: `Semantic "${s.name}" aliases missing primitive "${s.alias}".` })
     }
+    if (s.darkAlias && !primNames.has(s.darkAlias)) {
+      f.push({ level: 'error', code: 'dangling-alias', message: `Semantic "${s.name}" darkAlias references missing primitive "${s.darkAlias}".` })
+    }
   }
   const fam = new Set(system.fontFamilies.map((x) => x.key))
   const wt = new Set(system.fontWeights.map((x) => x.key))
@@ -37,7 +40,11 @@ export function auditSystem(system: DesignSystem, inventory?: Inventory): AuditF
   }
 
   // Coverage -----------------------------------------------------------------
-  const aliased = new Set(system.semanticColors.map((s) => s.alias))
+  const aliased = new Set<string>()
+  for (const s of system.semanticColors) {
+    aliased.add(s.alias)
+    if (s.darkAlias) aliased.add(s.darkAlias)
+  }
   for (const p of system.colorPrimitives) {
     if (!aliased.has(p.name)) f.push({ level: 'info', code: 'unaliased-primitive', message: `Primitive "${p.name}" has no semantic role.` })
   }
