@@ -1,10 +1,21 @@
 // Pure-logic sanity checks runnable in Node (no figma APIs touched).
 import {
   buildAnthropicRequest,
+  buildCerebrasRequest,
+  buildDeepSeekRequest,
+  buildGeminiRequest,
+  buildGrokRequest,
+  buildGroqRequest,
   buildOpenAICompatRequest,
+  buildOpenAIRequest,
+  buildOpenRouterRequest,
   extractAnthropicText,
+  extractGeminiText,
   extractOpenAIText,
+  extractorFor,
   openAICompatUrl,
+  PROVIDER_META,
+  wrapWithRelay,
 } from '../src/core/ai'
 import { contrastRatio, deltaE2000, hexAlpha, hexToOklch, hexToRgba, nearestColorIndex } from '../src/core/color'
 import { clusterAll } from '../src/core/cluster'
@@ -489,6 +500,43 @@ const inv: Inventory = {
   // round-trip: a model reply (as the extractor would yield it) parses to a valid system
   const aiText = extractOpenAIText({ choices: [{ message: { content: '{"colorPrimitives":[{"name":"blue/500","value":"#2d6cdf","fromIds":[]}],"semanticColors":[{"name":"brand/primary","alias":"blue/500"}],"fontFamilies":[],"fontWeights":[],"fontSizes":[],"textTokens":[]}' } }] })
   check('extracted AI text round-trips through parseSystem', !!aiText && parseSystem(aiText).ok)
+
+  // --- expanded provider matrix: OpenAI / Cerebras / Gemini / Groq / Grok / DeepSeek / OpenRouter + relay ---
+  const openai = buildOpenAIRequest('p', { apiKey: 'sk-test', model: 'gpt-4o' })
+  check('openai targets api.openai.com chat-completions', openai.url === 'https://api.openai.com/v1/chat/completions')
+  check('openai uses Bearer auth', openai.headers['Authorization'] === 'Bearer sk-test')
+  const cerebras = buildCerebrasRequest('p', { apiKey: 'cs', model: 'llama-3.3-70b' })
+  check('cerebras targets api.cerebras.ai', cerebras.url === 'https://api.cerebras.ai/v1/chat/completions')
+  const groq = buildGroqRequest('p', { apiKey: 'gk' })
+  check('groq targets api.groq.com/openai/v1', groq.url === 'https://api.groq.com/openai/v1/chat/completions')
+  const grok = buildGrokRequest('p', { apiKey: 'xk' })
+  check('grok targets api.x.ai', grok.url === 'https://api.x.ai/v1/chat/completions')
+  const ds = buildDeepSeekRequest('p', { apiKey: 'dk' })
+  check('deepseek targets api.deepseek.com', ds.url === 'https://api.deepseek.com/v1/chat/completions')
+  const orR = buildOpenRouterRequest('p', { apiKey: 'or' })
+  check('openrouter targets openrouter.ai/api/v1', orR.url === 'https://openrouter.ai/api/v1/chat/completions')
+  check('openrouter sets HTTP-Referer attribution', orR.headers['HTTP-Referer'] === 'https://github.com/anthropics/lintsense')
+  const gem = buildGeminiRequest('p', { apiKey: 'AIza-key', model: 'gemini-2.5-pro' })
+  check('gemini puts the model + key in the URL', gem.url.startsWith('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=AIza-key'))
+  check('gemini body uses contents/parts shape', (() => { const b = gem.body as { contents: { parts: { text: string }[] }[] }; return b.contents[0].parts[0].text === 'p' })())
+  check('extractGeminiText reads candidates[0].content.parts[*].text', extractGeminiText({ candidates: [{ content: { parts: [{ text: '{"z":3}' }] } }] }) === '{"z":3}')
+  check('extractGeminiText returns null on a garbage body', extractGeminiText({ ok: false }) === null)
+  check('extractorFor("anthropic") routes to extractAnthropicText', extractorFor('anthropic') === extractAnthropicText)
+  check('extractorFor("gemini") routes to extractGeminiText', extractorFor('gemini') === extractGeminiText)
+  check('extractorFor("openai") routes to extractOpenAIText', extractorFor('openai') === extractOpenAIText)
+  // PROVIDER_META covers every LiveProvider used by the UI
+  for (const p of ['anthropic', 'openai', 'cerebras', 'gemini', 'groq', 'grok', 'deepseek', 'openrouter', 'local'] as const) {
+    check(`PROVIDER_META has an entry for ${p}`, !!PROVIDER_META[p] && typeof PROVIDER_META[p].label === 'string')
+  }
+  // relay wrap: forwards verbatim through a single POST /proxy
+  const wrapped = wrapWithRelay(openai, 'http://localhost:8787')
+  check('wrapWithRelay rewrites the URL to /proxy', wrapped.url === 'http://localhost:8787/proxy')
+  check('wrapWithRelay carries the upstream url/headers/body in the body', (() => {
+    const b = wrapped.body as { url: string; headers: Record<string, string>; body: unknown }
+    return b.url === openai.url && b.headers['Authorization'] === 'Bearer sk-test' && !!b.body
+  })())
+  check('wrapWithRelay strips upstream auth from the outer request', wrapped.headers['Authorization'] === undefined)
+  check('wrapWithRelay trims a trailing slash on the relay URL', wrapWithRelay(openai, 'http://localhost:8787/').url === 'http://localhost:8787/proxy')
 
   // --- light/dark mode derivation ---------------------------------------------
   // inv has white (#ffffff → neutral/0), near-black text, and a blue brand.

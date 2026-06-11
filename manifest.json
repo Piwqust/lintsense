@@ -7,8 +7,20 @@
   "editorType": ["figma"],
   "documentAccess": "dynamic-page",
   "networkAccess": {
-    "allowedDomains": ["https://api.anthropic.com", "http://localhost:11434", "http://localhost:1234"],
-    "devAllowedDomains": ["http://localhost:11434", "http://localhost:1234"],
-    "reasoning": "Optional in-plugin AI generation (bring-your-own-key): the Anthropic API (api.anthropic.com) and local OpenAI-compatible servers (Ollama on :11434, LM Studio on :1234). All AI is opt-in; the copy-paste and Instant-draft paths make no network requests. Point the base URL at another CORS-enabled endpoint by editing this list."
+    "allowedDomains": [
+      "https://api.anthropic.com",
+      "https://api.openai.com",
+      "https://api.cerebras.ai",
+      "https://generativelanguage.googleapis.com",
+      "https://api.groq.com",
+      "https://api.x.ai",
+      "https://api.deepseek.com",
+      "https://openrouter.ai",
+      "http://localhost:8787",
+      "http://localhost:11434",
+      "http://localhost:1234"
+    ],
+    "devAllowedDomains": ["http://localhost:8787", "http://localhost:11434", "http://localhost:1234"],
+    "reasoning": "Optional in-plugin AI generation (bring-your-own-key). Direct browser calls: Anthropic (api.anthropic.com) and local OpenAI-compatible servers (Ollama :11434, LM Studio :1234). Hosted providers (OpenAI, Cerebras, Gemini, Groq, xAI Grok, DeepSeek, OpenRouter) block null-origin CORS — they are reachable via the bundled local relay on :8787 (run with `npx lintsense-relay`) or any CORS-enabled OpenAI-compatible proxy the user supplies. All AI is opt-in; the copy-paste and Instant-draft paths make no network requests."
   }
 }

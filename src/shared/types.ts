@@ -28,11 +28,56 @@ export interface PluginSettings {
    *  collection. */
   themeMode: 'single' | 'light-dark'
   customRules: string
-  provider: 'copy-paste' | 'anthropic' | 'openai' | 'cerebras' | 'local'
+  provider:
+    | 'copy-paste'
+    | 'anthropic'
+    | 'openai'
+    | 'cerebras'
+    | 'gemini'
+    | 'groq'
+    | 'grok'
+    | 'deepseek'
+    | 'openrouter'
+    | 'local'
+  /** Legacy single key field — kept for backward-compat read; new code reads from
+   *  `apiKeys[provider]` first and falls back here when empty. */
   apiKey: string
+  /** Per-provider API keys (bring-your-own-key, never logged). Keyed by the
+   *  provider value above (sans `'copy-paste'`). */
+  apiKeys?: Partial<Record<
+    | 'anthropic'
+    | 'openai'
+    | 'cerebras'
+    | 'gemini'
+    | 'groq'
+    | 'grok'
+    | 'deepseek'
+    | 'openrouter'
+    | 'local',
+    string
+  >>
+  /** Per-provider model selection — same keying as `apiKeys`. */
+  models?: Partial<Record<
+    | 'anthropic'
+    | 'openai'
+    | 'cerebras'
+    | 'gemini'
+    | 'groq'
+    | 'grok'
+    | 'deepseek'
+    | 'openrouter'
+    | 'local',
+    string
+  >>
+  /** Legacy single model field — read fallback for `models[provider]`. */
   model: string
   /** Base URL for the local / OpenAI-compatible backend (Ollama, LM Studio, …). */
   baseUrl: string
+  /** Route hosted providers through a local CORS relay (ships in `relay/`).
+   *  Off by default — direct calls work for Anthropic + local servers. */
+  useRelay?: boolean
+  /** Where the relay listens. Defaults to http://localhost:8787 when off. */
+  relayUrl?: string
   temp: string
   devMode: boolean
   locale: 'en' | 'ru'

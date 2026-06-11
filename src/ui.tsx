@@ -5,7 +5,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ANTHROPIC_MODELS, DEFAULT_ANTHROPIC_MODEL, type LiveProvider } from './core/ai'
+import { ANTHROPIC_MODELS, DEFAULT_ANTHROPIC_MODEL, PROVIDER_META, type LiveProvider } from './core/ai'
 import { clusterAll } from './core/cluster'
 import { contrastRatio } from './core/color'
 import { estimateResult } from './core/estimate'
@@ -22,7 +22,7 @@ import { buildPrompt, parseSystem } from './core/prompt'
 import { reconcileText } from './core/reconcile'
 import { groupByHue, groupPrimitives } from './core/ramp'
 import { validateSystem } from './core/validate'
-import { generateSystem } from './ui/aiClient'
+import { generateSystem, keyFor, modelFor } from './ui/aiClient'
 import type { PluginToUI, UIToPlugin } from './shared/messages'
 import type { ApplyResult, DesignSystem, Inventory, KeyColors, MergeGroup, MergeSuggestion, PluginSettings, PreviewResult, ScanScope, VerifySnapshot } from './shared/types'
 import {
@@ -96,8 +96,12 @@ const DEFAULTS: PluginSettings = {
   customRules: '',
   provider: 'copy-paste',
   apiKey: '',
+  apiKeys: {},
+  models: {},
   model: '',
   baseUrl: 'http://localhost:11434',
+  useRelay: false,
+  relayUrl: 'http://localhost:8787',
   temp: '0.5',
   devMode: false,
   locale: 'en',
@@ -105,10 +109,11 @@ const DEFAULTS: PluginSettings = {
   lastType: 0,
 }
 
-/** Settings safe to put on the clipboard — never includes the API key. */
+/** Settings safe to put on the clipboard — never includes any API key. */
 function redactSettings(s: PluginSettings): Partial<PluginSettings> {
   const copy: Partial<PluginSettings> = { ...s }
   delete copy.apiKey
+  delete copy.apiKeys
   return copy
 }
 
@@ -949,17 +954,49 @@ function MergeCard({
 
 // --- 3. Generate (AI) -------------------------------------------------------
 
+// Every provider is now live. Copy-paste is the fallback (no network). Hosted
+// providers route through the optional local relay when settings.useRelay is on.
 const PROVIDERS: { value: PluginSettings['provider']; live: boolean }[] = [
   { value: 'copy-paste', live: true },
   { value: 'anthropic', live: true },
+  { value: 'openai', live: true },
+  { value: 'cerebras', live: true },
+  { value: 'gemini', live: true },
+  { value: 'groq', live: true },
+  { value: 'grok', live: true },
+  { value: 'deepseek', live: true },
+  { value: 'openrouter', live: true },
   { value: 'local', live: true },
-  { value: 'openai', live: false },
-  { value: 'cerebras', live: false },
 ]
 
+/** Per-provider key writer that prefers the new map but mirrors to the legacy
+ *  `apiKey` field so older state stays consistent for the active provider. */
+function writeProviderKey(
+  settings: PluginSettings,
+  set: <K extends keyof PluginSettings>(k: K, v: PluginSettings[K]) => void,
+  provider: LiveProvider,
+  value: string,
+) {
+  const next = { ...(settings.apiKeys || {}), [provider]: value }
+  set('apiKeys', next)
+  if (provider === settings.provider) set('apiKey', value)
+}
+
+function writeProviderModel(
+  settings: PluginSettings,
+  set: <K extends keyof PluginSettings>(k: K, v: PluginSettings[K]) => void,
+  provider: LiveProvider,
+  value: string,
+) {
+  const next = { ...(settings.models || {}), [provider]: value }
+  set('models', next)
+  if (provider === settings.provider) set('model', value)
+}
+
 // --- 3. Generate (AI) — its own step, reached from Review --------------------
-// Three modes by provider: copy-paste (build prompt, paste reply), api (live
-// round-trip to Anthropic or a local/OpenAI-compatible server), or soon (gated).
+// Two modes by provider: copy-paste (build prompt, paste reply) or api (live
+// round-trip to any of 9 backends). Hosted providers can be routed through the
+// local CORS relay (npx lintsense-relay) when direct browser calls are blocked.
 function Generate(props: {
   t: Translator
   inventory: Inventory
@@ -972,7 +1009,18 @@ function Generate(props: {
 }) {
   const { t, inventory, groups, settings, set, keyHexes, onBack, onParsed } = props
   const provider = settings.provider
-  const setProvider = (p: PluginSettings['provider']) => set('provider', p)
+  const setProvider = (p: PluginSettings['provider']) => {
+    set('provider', p)
+    // When switching to a live provider, also mirror its saved key/model into
+    // the legacy single-field slots so the rest of the UI sees a coherent view.
+    if (p !== 'copy-paste') {
+      const lp = p as LiveProvider
+      const k = settings.apiKeys?.[lp]
+      const m = settings.models?.[lp]
+      if (k !== undefined) set('apiKey', k)
+      if (m !== undefined) set('model', m)
+    }
+  }
   const prompt = useMemo(
     () => buildPrompt(inventory, groups, keyHexes, settings.customRules, { scale: settings.scale, neutralFamily: settings.neutralFamily }),
     [inventory, groups, keyHexes, settings.customRules, settings.scale, settings.neutralFamily],
@@ -980,16 +1028,19 @@ function Generate(props: {
   const [response, setResponse] = useState('')
   const [showPrompt, setShowPrompt] = useState(false)
   const [copied, setCopied] = useState(false)
-  // Live-API call state (anthropic / local).
+  // Live-API call state.
   const [genBusy, setGenBusy] = useState(false)
   const [genError, setGenError] = useState<string | null>(null)
 
   // Live validation of a pasted reply: parse on every keystroke (copy-paste mode).
   const parsed = useMemo(() => (response.trim() ? parseSystem(response) : null), [response])
 
-  const kind: 'paste' | 'api' | 'soon' = provider === 'copy-paste' ? 'paste' : provider === 'anthropic' || provider === 'local' ? 'api' : 'soon'
-  const liveProvider = provider as LiveProvider // valid only when kind === 'api'
-  const anthropicModel = (ANTHROPIC_MODELS as readonly string[]).includes(settings.model) ? settings.model : DEFAULT_ANTHROPIC_MODEL
+  const kind: 'paste' | 'api' = provider === 'copy-paste' ? 'paste' : 'api'
+  const liveProvider = (provider === 'copy-paste' ? 'anthropic' : provider) as LiveProvider
+  const meta = PROVIDER_META[liveProvider]
+  const currentKey = keyFor(liveProvider, settings)
+  const currentModel = modelFor(liveProvider, settings)
+  const anthropicModel = (ANTHROPIC_MODELS as readonly string[]).includes(currentModel) ? currentModel : DEFAULT_ANTHROPIC_MODEL
 
   async function runGenerate() {
     setGenBusy(true)
@@ -1072,23 +1123,49 @@ function Generate(props: {
 
         {kind === 'api' && (
           <>
-            {liveProvider === 'anthropic' ? (
-              <>
-                <Section>{t('apiKey')}</Section>
-                <Field password value={settings.apiKey} placeholder={t('apiKeyPlaceholder')} ariaLabel={t('apiKey')} onChange={(v) => set('apiKey', v)} />
-                <p className="hint" style={{ marginTop: 6 }}>{t('apiKeyHint')}</p>
-                <Section>{t('model')}</Section>
-                <Select options={ANTHROPIC_MODELS.map((m) => ({ value: m, label: m }))} value={anthropicModel} onChange={(v) => set('model', v)} />
-              </>
-            ) : (
+            {liveProvider === 'local' ? (
               <>
                 <Section>{t('baseUrl')}</Section>
                 <Field value={settings.baseUrl} placeholder="http://localhost:11434" ariaLabel={t('baseUrl')} onChange={(v) => set('baseUrl', v)} />
                 <p className="hint" style={{ marginTop: 6 }}>{t('baseUrlHint')}</p>
                 <Section>{t('model')}</Section>
-                <Field value={settings.model} placeholder={t('localModelPlaceholder')} ariaLabel={t('model')} onChange={(v) => set('model', v)} />
+                <Field value={currentModel} placeholder={t('localModelPlaceholder')} ariaLabel={t('model')} onChange={(v) => writeProviderModel(settings, set, 'local', v)} />
                 <Section>{t('apiKeyOptional')}</Section>
-                <Field password value={settings.apiKey} placeholder={t('apiKeyOptionalPlaceholder')} ariaLabel={t('apiKeyOptional')} onChange={(v) => set('apiKey', v)} />
+                <Field password value={currentKey} placeholder={t('apiKeyOptionalPlaceholder')} ariaLabel={t('apiKeyOptional')} onChange={(v) => writeProviderKey(settings, set, 'local', v)} />
+              </>
+            ) : liveProvider === 'anthropic' ? (
+              <>
+                <Section>{t('apiKey')}</Section>
+                <Field password value={currentKey} placeholder={t('apiKeyPlaceholder')} ariaLabel={t('apiKey')} onChange={(v) => writeProviderKey(settings, set, 'anthropic', v)} />
+                <p className="hint" style={{ marginTop: 6 }}>{t('apiKeyHint')}</p>
+                <Section>{t('model')}</Section>
+                <Select options={ANTHROPIC_MODELS.map((m) => ({ value: m, label: m }))} value={anthropicModel} onChange={(v) => writeProviderModel(settings, set, 'anthropic', v)} />
+              </>
+            ) : (
+              <>
+                <Section>{meta.label} {t('apiKey')}</Section>
+                <Field password value={currentKey} placeholder={`${meta.label} API key`} ariaLabel={`${meta.label} ${t('apiKey')}`} onChange={(v) => writeProviderKey(settings, set, liveProvider, v)} />
+                <p className="hint" style={{ marginTop: 6 }}>{t('apiKeyHint')}</p>
+                <Section>{t('model')}</Section>
+                {meta.models.length > 0 ? (
+                  <Select
+                    options={[...meta.models, ...(meta.models.includes(currentModel as never) ? [] : currentModel ? [currentModel] : [])].map((m) => ({ value: m, label: m }))}
+                    value={meta.models.includes(currentModel as never) ? currentModel : meta.defaultModel}
+                    onChange={(v) => writeProviderModel(settings, set, liveProvider, v)}
+                  />
+                ) : (
+                  <Field value={currentModel} placeholder={meta.defaultModel} ariaLabel={t('model')} onChange={(v) => writeProviderModel(settings, set, liveProvider, v)} />
+                )}
+                <Section>{t('useRelay')}</Section>
+                <Row label={t('useRelayLabel')}>
+                  <Toggle checked={!!settings.useRelay} onChange={(v) => set('useRelay', v)} label={t('useRelayLabel')} />
+                </Row>
+                {settings.useRelay && (
+                  <>
+                    <Field value={settings.relayUrl || 'http://localhost:8787'} placeholder="http://localhost:8787" ariaLabel={t('relayUrl')} onChange={(v) => set('relayUrl', v)} />
+                    <p className="hint" style={{ marginTop: 6 }}>{t('relayHint')}</p>
+                  </>
+                )}
               </>
             )}
 
@@ -1108,16 +1185,6 @@ function Generate(props: {
             )}
           </>
         )}
-
-        {kind === 'soon' && (
-          <div className="empty" style={{ marginTop: 16 }}>
-            <div className="hero-icon">
-              <SparkIcon size={24} />
-            </div>
-            <h2 style={{ fontSize: 14 }}>{t('soonTitle')}</h2>
-            <p style={{ color: 'var(--muted)', maxWidth: 250, margin: 0 }}>{t('soonBody')}</p>
-          </div>
-        )}
       </div>
       <div className="footer">
         <button className="btn-ghost" onClick={onBack}>
@@ -1128,7 +1195,7 @@ function Generate(props: {
             <SparkIcon size={12} /> {genBusy ? t('generating') : t('generate')}
           </button>
         ) : (
-          <button className="btn-primary" disabled={kind !== 'paste' || !parsed || !parsed.ok} onClick={() => parsed && parsed.ok && onParsed(parsed.system)}>
+          <button className="btn-primary" disabled={!parsed || !parsed.ok} onClick={() => parsed && parsed.ok && onParsed(parsed.system)}>
             {t('useSystem')}
           </button>
         )}
