@@ -3,18 +3,27 @@
 // own IA: a guided step-rail pipeline (Scan → Review → Generate → Refine → ✓),
 // preview-driven token review, and a single grouped settings sheet.
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ANTHROPIC_MODELS, DEFAULT_ANTHROPIC_MODEL, PROVIDER_META, type LiveProvider } from './core/ai'
+import {
+  ANTHROPIC_MODELS,
+  DEFAULT_ANTHROPIC_MODEL,
+  LOCAL_BASE_URLS,
+  normalizeLocalBaseUrl,
+  PROVIDER_CAPABILITIES,
+  RELAY_URL,
+  type LiveProvider,
+} from './core/ai'
 import { clusterAll } from './core/cluster'
 import { contrastRatio } from './core/color'
 import { estimateResult } from './core/estimate'
 import { toDTCG } from './core/export'
-import { buildHeuristicSystem, suggestKeyColors } from './core/heuristic'
-import { applyMergeSuggestions } from './core/merge'
+import { buildHeuristicSystem, restoreDistinctInventoryValues, suggestKeyColors, withLocalMergeSuggestions } from './core/heuristic'
+import { applyMerge, fingerprintSystem, replayMergeSuggestions } from './core/merge'
 import { deriveDarkMode } from './core/modes'
 import { primitiveNameCandidates, semanticRoleCandidates, textNameCandidates } from './core/naming'
-import { auditSystem } from './core/audit'
+import { auditHealth, HEALTH_FINDING_LEVELS } from './core/audit'
+import { diffSnapshots } from './core/snapshot'
 import { normalizeSystem } from './core/normalize'
 import { annotatePages } from './core/pages'
 import { applyAliases, applyRenames, type AliasOverrides, type ModeKey, type RenameMaps } from './core/overlay'
@@ -22,9 +31,30 @@ import { buildPrompt, parseSystem } from './core/prompt'
 import { reconcileText } from './core/reconcile'
 import { groupByHue, groupPrimitives } from './core/ramp'
 import { validateSystem } from './core/validate'
-import { generateSystem, keyFor, modelFor } from './ui/aiClient'
+import { generateSystem, keyFor, modelFor, type SessionCredentials } from './ui/aiClient'
 import type { PluginToUI, UIToPlugin } from './shared/messages'
-import type { ApplyResult, DesignSystem, Inventory, KeyColors, MergeGroup, MergeSuggestion, PluginSettings, PreviewResult, ScanScope, VerifySnapshot } from './shared/types'
+import type {
+  ApplyResult,
+  DesignSystem,
+  HealthRatio,
+  HealthReport,
+  Inventory,
+  KeyColors,
+  MergeDocumentImpact,
+  MergeGroup,
+  MergeDryRun,
+  MergeSuggestion,
+  NamingConsistencyMetric,
+  PluginSettings,
+  Provider,
+  PreviewResult,
+  ScanScope,
+  SnapshotHistory,
+  SnapshotDomain,
+  SnapshotOperation,
+  SnapshotStorageErrorCode,
+  VerifySnapshot,
+} from './shared/types'
 import {
   CheckIcon,
   ContrastBadge,
@@ -45,7 +75,7 @@ import {
   StepRail,
   Toggle,
 } from './ui/components'
-import { makeT, type Locale, type Translator } from './ui/i18n'
+import { makeT, type Locale, type StringKey, type Translator } from './ui/i18n'
 
 function post(message: UIToPlugin): void {
   parent.postMessage({ pluginMessage: message }, '*')
@@ -84,6 +114,12 @@ const KEY_ROLES: KeyRole[] = ['brand', 'background', 'text']
 // (so Generate then reads as done — the rail never lies).
 const STAGE_INDEX: Record<Stage, number> = { scan: 0, review: 1, generate: 2, refine: 3, done: 4 }
 
+interface MergeImpactView {
+  key: string
+  pending: boolean
+  result?: MergeDocumentImpact
+}
+
 const DEFAULTS: PluginSettings = {
   scale: 'tailwind',
   neutralFamily: 'neutral',
@@ -95,13 +131,8 @@ const DEFAULTS: PluginSettings = {
   themeMode: 'single',
   customRules: '',
   provider: 'copy-paste',
-  apiKey: '',
-  apiKeys: {},
   models: {},
-  model: '',
   baseUrl: 'http://localhost:11434',
-  useRelay: false,
-  relayUrl: 'http://localhost:8787',
   temp: '0.5',
   devMode: false,
   locale: 'en',
@@ -110,11 +141,8 @@ const DEFAULTS: PluginSettings = {
 }
 
 /** Settings safe to put on the clipboard — never includes any API key. */
-function redactSettings(s: PluginSettings): Partial<PluginSettings> {
-  const copy: Partial<PluginSettings> = { ...s }
-  delete copy.apiKey
-  delete copy.apiKeys
-  return copy
+function redactSettings(settings: PluginSettings): PluginSettings {
+  return { ...settings, models: { ...settings.models } }
 }
 
 function App() {
@@ -123,6 +151,7 @@ function App() {
   const [scope, setScope] = useState<ScanScope>('page')
   const [selCount, setSelCount] = useState(0)
   const [settings, setSettings] = useState<PluginSettings>(DEFAULTS)
+  const [credentials, setCredentials] = useState<SessionCredentials>({})
   const t = useMemo(() => makeT(settings.locale), [settings.locale])
   const loadedRef = useRef(false)
 
@@ -140,6 +169,7 @@ function App() {
   // and a name-keyed rename overlay applied AFTER merges (so toggling a merge
   // re-derives cleanly and still-valid renames survive).
   const [mergeAccepted, setMergeAccepted] = useState<Record<string, boolean>>({})
+  const [applyStarted, setApplyStarted] = useState(false)
   const [renames, setRenames] = useState<RenameMaps>({ prim: {}, sem: {}, text: {} })
   // Per-role, per-mode primitive override: repoint a semantic role (e.g. fix a
   // wrong brand/primary) or swap two roles' colors, separately for Light and Dark.
@@ -156,6 +186,13 @@ function App() {
   const [semanticAtScan, setSemanticAtScan] = useState(DEFAULTS.semantic)
   // Monotonic id so a preview-result from a superseded request is ignored.
   const previewNonceRef = useRef(0)
+  const mergeImpactNonceRef = useRef(0)
+  const mergeImpactRequestsRef = useRef<Record<string, { nonce: number; key: string }>>({})
+  const [mergeImpacts, setMergeImpacts] = useState<Record<string, MergeImpactView>>({})
+  const [snapshotHistory, setSnapshotHistory] = useState<SnapshotHistory | null>(null)
+  const [snapshotPending, setSnapshotPending] = useState<SnapshotOperation | null>(null)
+  const [snapshotError, setSnapshotError] = useState<SnapshotStorageErrorCode | null>(null)
+  const snapshotLoadAttemptedRef = useRef(false)
 
   function set<K extends keyof PluginSettings>(key: K, value: PluginSettings[K]) {
     setSettings((s) => ({ ...s, [key]: value }))
@@ -197,7 +234,7 @@ function App() {
       } else if (msg.type === 'settings') {
         // Ignore a late/duplicate load that would clobber edits made meanwhile.
         if (loadedRef.current) return
-        if (msg.settings) setSettings({ ...DEFAULTS, ...msg.settings })
+        if (msg.settings) setSettings({ ...DEFAULTS, ...msg.settings, models: { ...DEFAULTS.models, ...msg.settings.models } })
         loadedRef.current = true
       } else if (msg.type === 'selection-count') {
         setSelCount(msg.count)
@@ -206,6 +243,23 @@ function App() {
       } else if (msg.type === 'preview-result') {
         // Drop a result that a newer preview request has already superseded.
         if (msg.nonce === undefined || msg.nonce === previewNonceRef.current) setPreview(msg.result)
+      } else if (msg.type === 'merge-impact-result') {
+        const request = mergeImpactRequestsRef.current[msg.suggestionId]
+        if (request?.nonce === msg.nonce) {
+          setMergeImpacts((current) => ({
+            ...current,
+            [msg.suggestionId]: { key: request.key, pending: false, result: msg.result },
+          }))
+        }
+      } else if (msg.type === 'snapshots-result') {
+        snapshotLoadAttemptedRef.current = true
+        setSnapshotPending(null)
+        setSnapshotError(null)
+        setSnapshotHistory(msg.history)
+      } else if (msg.type === 'snapshots-error') {
+        snapshotLoadAttemptedRef.current = true
+        setSnapshotPending(null)
+        setSnapshotError(msg.code)
       } else if (msg.type === 'error') {
         setBusy(false)
         setScanProgress(null)
@@ -215,6 +269,13 @@ function App() {
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
   }, [])
+
+  useEffect(() => {
+    if (stage !== 'done' || snapshotLoadAttemptedRef.current || snapshotPending) return
+    snapshotLoadAttemptedRef.current = true
+    setSnapshotPending('load')
+    post({ type: 'load-snapshots' })
+  }, [stage, snapshotPending])
 
   // Cluster whenever the inventory or the ΔE threshold changes (so adjusting
   // Merge ΔE re-runs without a rescan). Cancels stale runs.
@@ -240,50 +301,53 @@ function App() {
   // heuristic generator, the AI prompt, the dark-mode derivation, and the ramps.
   const naming = useMemo(() => ({ scale: settings.scale, neutralFamily: settings.neutralFamily }), [settings.scale, settings.neutralFamily])
 
-  // The system the user curates in Refine: base → apply accepted merge
-  // suggestions → repoint/swap role aliases → apply the rename overlay.
-  // `displaySystem` (canonical names, overridden aliases) drives the Refine rows;
-  // `finalSystem` (also renamed) is what Apply/export use.
-  const mergedSystem = useMemo(
-    () => (system ? applyMergeSuggestions(system, new Set(Object.keys(mergeAccepted).filter((id) => mergeAccepted[id]))) : null),
-    [system, mergeAccepted],
-  )
-  // Auto-derive a Dark mode when the theme is light-dark and there are semantic
-  // roles to mode. Reactive (in the chain, not baked at finalize) so toggling the
-  // theme in Refine re-derives instantly. Adds dark-side primitives + darkAlias.
+  // Derive the immutable current curation first. Merge safety must see the same
+  // aliases, Dark values, and names the user sees, then replay active suggestions
+  // over that state in stable order.
   const themedSystem = useMemo(
-    () => (mergedSystem && settings.themeMode === 'light-dark' && mergedSystem.semanticColors.length ? deriveDarkMode(mergedSystem, naming) : mergedSystem),
-    [mergedSystem, settings.themeMode, naming],
+    () => (system && settings.themeMode === 'light-dark' && system.semanticColors.length ? deriveDarkMode(system, naming) : system),
+    [system, settings.themeMode, naming],
   )
-  const displaySystem = useMemo(() => (themedSystem ? applyAliases(themedSystem, aliasOverrides) : null), [themedSystem, aliasOverrides])
+  const aliasedSystem = useMemo(() => (themedSystem ? applyAliases(themedSystem, aliasOverrides) : null), [themedSystem, aliasOverrides])
+  const curatedMergeBase = useMemo(() => {
+    if (!aliasedSystem) return null
+    const renamed = applyRenames(aliasedSystem, renames)
+    const mapName = (suggestion: MergeSuggestion, name: string) => {
+      if (suggestion.kind === 'color') return renames.prim[name] ?? name
+      if (suggestion.kind === 'role') return renames.sem[name] ?? name
+      return renames.text[name] ?? name
+    }
+    return {
+      ...renamed,
+      suggestedMerges: (system?.suggestedMerges ?? []).map((suggestion) => ({
+        ...suggestion,
+        from: suggestion.from.map((name) => mapName(suggestion, name)),
+        into: mapName(suggestion, suggestion.into),
+      })),
+    }
+  }, [aliasedSystem, renames, system?.suggestedMerges])
+  const requestedMergeIds = useMemo(() => new Set(Object.keys(mergeAccepted).filter((id) => mergeAccepted[id])), [mergeAccepted])
+  const mergeReplay = useMemo(
+    () => (curatedMergeBase ? replayMergeSuggestions(curatedMergeBase, requestedMergeIds) : null),
+    [curatedMergeBase, requestedMergeIds],
+  )
+  const appliedMergeIds = useMemo(() => new Set(mergeReplay?.appliedSuggestionIds ?? []), [mergeReplay?.appliedSuggestionIds])
+  const displaySystem = mergeReplay?.system ?? null
   const finalSystem = useMemo(() => {
     if (!displaySystem) return null
-    const renamed = applyRenames(displaySystem, renames)
-    return semanticAtScan ? normalizeSystem(renamed, inventory ?? undefined) : renamed
-  }, [displaySystem, renames, semanticAtScan, inventory])
+    return semanticAtScan ? normalizeSystem(displaySystem, inventory ?? undefined) : displaySystem
+  }, [displaySystem, semanticAtScan, inventory])
 
-  // When a merge folds a primitive away, drop any role override that pointed at
-  // it — otherwise applyAliases would repoint the role to a name that no longer
-  // exists (the role would render black and Apply would skip it). Validates both
-  // modes against the themed primitive set (which includes any dark-side adds).
+  // Requested merges that fail during deterministic replay are not applied UI
+  // state. Drop them so a later unrelated edit cannot apply them unexpectedly.
   useEffect(() => {
-    if (!themedSystem) return
-    const names = new Set(themedSystem.colorPrimitives.map((p) => p.name))
-    setAliasOverrides((prev) => {
-      let changed = false
-      const prune = (m: Record<string, string>) => {
-        const next: Record<string, string> = {}
-        for (const [role, prim] of Object.entries(m)) {
-          if (names.has(prim)) next[role] = prim
-          else changed = true
-        }
-        return next
-      }
-      const light = prune(prev.light)
-      const dark = prune(prev.dark)
-      return changed ? { light, dark } : prev
+    if (!mergeReplay) return
+    setMergeAccepted((previous) => {
+      const next = Object.fromEntries(mergeReplay.appliedSuggestionIds.map((id) => [id, true]))
+      const previousIds = Object.keys(previous).filter((id) => previous[id])
+      return previousIds.length === mergeReplay.appliedSuggestionIds.length && previousIds.every((id) => next[id]) ? previous : next
     })
-  }, [themedSystem])
+  }, [mergeReplay])
 
   // Repoint one role; swap two roles' colors — per mode (current alias = override,
   // else the mode's value on the themed system).
@@ -293,22 +357,20 @@ function App() {
     setAliasOverrides((a) => {
       const baseAlias = (r: string) => {
         const s = themedSystem?.semanticColors.find((x) => x.name === r)
-        return (mode === 'dark' ? s?.darkAlias ?? s?.alias : s?.alias) ?? ''
+        return (mode === 'dark' ? (s?.darkAlias ?? s?.alias) : s?.alias) ?? ''
       }
       const aliasOf = (r: string) => a[mode][r] ?? baseAlias(r)
       return { ...a, [mode]: { ...a[mode], [roleA]: aliasOf(roleB), [roleB]: aliasOf(roleA) } }
     })
 
-  // Refine's Apply zone shows a read-only dry run of what Apply will rebind.
-  // Refresh when the stage, merged primitives, or rebind options change (renames
-  // don't affect counts, so depending on mergedSystem avoids per-keystroke spam).
+  // Preview the exact final system sent to Apply. The sandbox path is read-only.
   useEffect(() => {
-    if (stage !== 'refine' || !mergedSystem) return
+    if (stage !== 'refine' || !finalSystem) return
     setPreview(null)
     const nonce = ++previewNonceRef.current
     post({
       type: 'preview',
-      system: mergedSystem,
+      system: finalSystem,
       nonce,
       options: {
         hidePrimitives: settings.hidePrimitives,
@@ -319,13 +381,41 @@ function App() {
       },
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stage, mergedSystem, settings.rebindLayers, settings.mergeDeltaE, inventory?.meta.scope])
+  }, [stage, finalSystem, settings.rebindLayers, settings.mergeDeltaE, inventory?.meta.scope])
+
+  const requestMergeImpact = useCallback(
+    (suggestionId: string, key: string, before: DesignSystem, after: DesignSystem) => {
+      const nonce = ++mergeImpactNonceRef.current
+      mergeImpactRequestsRef.current[suggestionId] = { nonce, key }
+      setMergeImpacts((current) => ({ ...current, [suggestionId]: { key, pending: true } }))
+      post({
+        type: 'preview-merge-impact',
+        suggestionId,
+        before,
+        after,
+        nonce,
+        options: {
+          hidePrimitives: settings.hidePrimitives,
+          rebindLayers: settings.rebindLayers,
+          mergeDeltaE: settings.mergeDeltaE,
+          rebindAllPages: inventory?.meta.scope === 'file',
+        },
+      })
+    },
+    [settings.hidePrimitives, settings.rebindLayers, settings.mergeDeltaE, inventory?.meta.scope],
+  )
+  useEffect(() => {
+    setMergeImpacts({})
+    mergeImpactRequestsRef.current = {}
+  }, [settings.rebindLayers, settings.mergeDeltaE, inventory?.meta.scope])
 
   function scan() {
     setBusy(true)
     setError(null)
     setScanProgress(null)
     setPreview(null)
+    setMergeImpacts({})
+    mergeImpactRequestsRef.current = {}
     setSemanticAtScan(settings.semantic) // snapshot so a later toggle can't strip semantics
     post({ type: 'scan', scope })
   }
@@ -345,21 +435,28 @@ function App() {
     // The AI prompt omits line-height/letter-spacing/case/decoration to save
     // tokens; reconcile fills them back from each token's source nodes. This is
     // a no-op for the heuristic path (it already set the same values).
-    const reconciled = inventory ? reconcileText(s, inventory) : s
-    const scoped = semanticAtScan ? normalizeSystem(reconciled, inventory ?? undefined) : { ...reconciled, semanticColors: [] }
+    const preserved = inventory ? restoreDistinctInventoryValues(s, inventory) : s
+    const reconciled = inventory ? reconcileText(preserved, inventory) : preserved
+    const recommended = inventory ? withLocalMergeSuggestions(reconciled, inventory, acceptedGroups) : reconciled
+    const scoped = semanticAtScan ? normalizeSystem(recommended, inventory ?? undefined) : { ...recommended, semanticColors: [] }
     // Tag each token with the pages it came from (written to variable/style
     // descriptions on apply) so the system carries a page-by-page breakdown.
     const annotated = inventory ? annotatePages(scoped, inventory) : scoped
     setSystem(annotated)
-    // Recommended suggestions start ON, optional OFF; reset any prior renames.
+    // Safe local typography consolidation and exact redundant roles start
+    // applied. Every decision remains reversible until Figma Apply starts.
     const sugg = annotated.suggestedMerges ?? []
-    setMergeAccepted(Object.fromEntries(sugg.map((m) => [m.id, m.tier === 'recommended'])))
+    setMergeAccepted(Object.fromEntries(sugg.map((m) => [m.id, m.defaultSelected === true])))
+    setApplyStarted(false)
+    setMergeImpacts({})
+    mergeImpactRequestsRef.current = {}
     setRenames({ prim: {}, sem: {}, text: {} })
     setAliasOverrides({ light: {}, dark: {} })
     setStage('refine')
   }
   function apply() {
     if (!finalSystem) return
+    setApplyStarted(true)
     setBusy(true)
     post({
       type: 'apply',
@@ -374,6 +471,14 @@ function App() {
       },
     })
   }
+  function toggleMerge(id: string) {
+    if (!curatedMergeBase) return
+    const desired = new Set(appliedMergeIds)
+    if (desired.has(id)) desired.delete(id)
+    else desired.add(id)
+    const replay = replayMergeSuggestions(curatedMergeBase, desired)
+    setMergeAccepted(Object.fromEntries(replay.appliedSuggestionIds.map((suggestionId) => [suggestionId, true])))
+  }
   function reset() {
     setStage('scan')
     setInventory(null)
@@ -382,14 +487,36 @@ function App() {
     setActiveRole('brand')
     setSystem(null)
     setMergeAccepted({})
+    setApplyStarted(false)
     setRenames({ prim: {}, sem: {}, text: {} })
     setAliasOverrides({ light: {}, dark: {} })
     setResult(null)
     setVerify(null)
     setError(null)
     setPreview(null)
+    setMergeImpacts({})
+    mergeImpactRequestsRef.current = {}
     setScanProgress(null)
     post({ type: 'get-selection-count' })
+  }
+  function loadSnapshotHistory() {
+    if (snapshotPending) return
+    snapshotLoadAttemptedRef.current = true
+    setSnapshotError(null)
+    setSnapshotPending('load')
+    post({ type: 'load-snapshots' })
+  }
+  function saveCurrentSnapshot() {
+    if (!finalSystem || snapshotPending) return
+    setSnapshotError(null)
+    setSnapshotPending('save')
+    post({ type: 'save-snapshot', system: finalSystem })
+  }
+  function removeSnapshot(id: string) {
+    if (snapshotPending) return
+    setSnapshotError(null)
+    setSnapshotPending('delete')
+    post({ type: 'delete-snapshot', id })
   }
 
   const railSteps = [t('stepScan'), t('stepReview'), t('stepGenerate'), t('stepRefine')]
@@ -433,14 +560,26 @@ function App() {
           settings={settings}
           set={set}
           onCopy={() => copyText(JSON.stringify(redactSettings(settings), null, 2))}
-          onReset={() => setSettings({ ...DEFAULTS, locale: settings.locale })}
+          onReset={() => {
+            setSettings({ ...DEFAULTS, locale: settings.locale })
+            setCredentials({})
+          }}
         />
       ) : (
         <>
           <StepRail steps={railSteps} current={STAGE_INDEX[stage]} />
           <div className="stage-enter" key={stage} style={{ display: 'contents' }}>
             {stage === 'scan' && (
-              <Scan t={t} busy={busy} scope={scope} selCount={selCount} settings={settings} setScope={setScope} onScan={scan} progress={scanProgress} />
+              <Scan
+                t={t}
+                busy={busy}
+                scope={scope}
+                selCount={selCount}
+                settings={settings}
+                setScope={setScope}
+                onScan={scan}
+                progress={scanProgress}
+              />
             )}
             {stage === 'review' && inventory && (
               <Review
@@ -470,6 +609,8 @@ function App() {
                 groups={acceptedGroups}
                 settings={settings}
                 set={set}
+                credentials={credentials}
+                setCredential={(provider, value) => setCredentials((current) => ({ ...current, [provider]: value }))}
                 keyHexes={keyHexes}
                 onBack={() => setStage('review')}
                 onParsed={finalize}
@@ -478,7 +619,8 @@ function App() {
             {stage === 'refine' && system && displaySystem && finalSystem && inventory && (
               <Refine
                 t={t}
-                base={system}
+                base={curatedMergeBase ?? system}
+                canonicalSystem={themedSystem ?? system}
                 system={displaySystem}
                 finalSystem={finalSystem}
                 inventory={inventory}
@@ -488,18 +630,36 @@ function App() {
                 onRename={(scope, key, value) => setRenames((r) => ({ ...r, [scope]: { ...r[scope], [key]: value } }))}
                 onRepoint={onRepoint}
                 onSwap={onSwap}
-                suggestions={system.suggestedMerges ?? []}
-                accepted={mergeAccepted}
-                onToggleMerge={(id) => setMergeAccepted((a) => ({ ...a, [id]: !a[id] }))}
-                onToggleAllMerges={(v) => setMergeAccepted(Object.fromEntries((system.suggestedMerges ?? []).map((m) => [m.id, v])))}
+                suggestions={curatedMergeBase?.suggestedMerges ?? []}
+                accepted={Object.fromEntries([...appliedMergeIds].map((id) => [id, true]))}
+                onToggleMerge={toggleMerge}
+                mergeImpacts={mergeImpacts}
+                onRequestMergeImpact={requestMergeImpact}
                 preview={preview}
                 busy={busy}
+                mergeControlsSealed={applyStarted}
                 onBack={() => setStage('review')}
                 onApply={apply}
               />
             )}
             {stage === 'done' && result && (
-              <Done t={t} result={result} system={finalSystem} inventory={inventory} verify={verify} settings={settings} devMode={settings.devMode} onReset={reset} onBack={() => setStage('refine')} />
+              <Done
+                t={t}
+                result={result}
+                system={finalSystem}
+                inventory={inventory}
+                verify={verify}
+                settings={settings}
+                devMode={settings.devMode}
+                snapshotHistory={snapshotHistory}
+                snapshotPending={snapshotPending}
+                snapshotError={snapshotError}
+                onLoadSnapshots={loadSnapshotHistory}
+                onSaveSnapshot={saveCurrentSnapshot}
+                onDeleteSnapshot={removeSnapshot}
+                onReset={reset}
+                onBack={() => setStage('refine')}
+              />
             )}
           </div>
         </>
@@ -602,7 +762,13 @@ function SettingsSheet(props: {
           <p className="hint">{t('scaleHint')}</p>
 
           <Section>{t('secNamingRules')}</Section>
-          <Field rows={3} value={settings.customRules} onChange={(v) => set('customRules', v)} placeholder={t('namingRulesPlaceholder')} ariaLabel={t('secNamingRules')} />
+          <Field
+            rows={3}
+            value={settings.customRules}
+            onChange={(v) => set('customRules', v)}
+            placeholder={t('namingRulesPlaceholder')}
+            ariaLabel={t('secNamingRules')}
+          />
           <p className="hint">{t('namingRulesHint')}</p>
         </details>
 
@@ -728,7 +894,25 @@ function Review(props: {
   onInstant: () => void
   onGenerateAI: () => void
 }) {
-  const { t, inventory, groups, accepted, semantic, scale, neutralFamily, keyHexes, acceptedGroups, keyColors, activeRole, setActiveRole, onAssignColor, onToggle, onAcceptAll, onInstant, onGenerateAI } = props
+  const {
+    t,
+    inventory,
+    groups,
+    accepted,
+    semantic,
+    scale,
+    neutralFamily,
+    keyHexes,
+    acceptedGroups,
+    keyColors,
+    activeRole,
+    setActiveRole,
+    onAssignColor,
+    onToggle,
+    onAcceptAll,
+    onInstant,
+    onGenerateAI,
+  } = props
   const hexOf = (id?: string) => (id ? inventory.colors.find((c) => c.id === id)?.hex : undefined)
   const colorById = useMemo(() => new Map(inventory.colors.map((c) => [c.id, c])), [inventory])
   const typeById = useMemo(() => new Map(inventory.type.map((tk) => [tk.id, tk])), [inventory])
@@ -774,12 +958,25 @@ function Review(props: {
   }
 
   const acceptedCount = groups.filter((g) => accepted[g.id]).length
+  const typeReduction = Math.max(0, inventory.type.length - est.text)
 
   return (
     <>
       <div className="body">
         <div className="summary">
           <b>{inventory.meta.pageName}</b> · {t('reviewCounts', { colors: inventory.colors.length, type: inventory.type.length })}
+        </div>
+        <div className="review-outcome">
+          <div className="outcome-cell">
+            <span>{t('sourceStyles')}</span>
+            <strong>{inventory.type.length}</strong>
+          </div>
+          <div className="outcome-arrow">→</div>
+          <div className="outcome-cell primary">
+            <span>{t('proposedStyles')}</span>
+            <strong>{est.text}</strong>
+          </div>
+          <div className={`reduction-badge${typeReduction > 0 ? ' active' : ''}`}>{t('stylesRemoved', { n: typeReduction })}</div>
         </div>
         <div className="preflight" style={{ marginBottom: pageStats.length ? 8 : 14 }}>
           <div className="stat" style={{ borderBottom: 'none', padding: '4px 0' }}>
@@ -795,7 +992,9 @@ function Review(props: {
             </div>
             {pageStats.map((p) => (
               <div key={p.name} className="stat">
-                <span className="k" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.name}</span>
+                <span className="k" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {p.name}
+                </span>
                 <span className="v" style={{ fontWeight: 500, flex: '0 0 auto', marginLeft: 8 }}>
                   {t('pageRow', { c: p.colors, t: p.type })}
                 </span>
@@ -818,7 +1017,9 @@ function Review(props: {
                 )
               })}
             </div>
-            <p className="hint" style={{ marginBottom: 10 }}>{t('keyColorsHint', { role: t(`role_${activeRole}` as never) })}</p>
+            <p className="hint" style={{ marginBottom: 10 }}>
+              {t('keyColorsHint', { role: t(`role_${activeRole}` as never) })}
+            </p>
 
             <Section>
               {t('colors')} · {inventory.colors.length}
@@ -834,23 +1035,29 @@ function Review(props: {
             <Section>
               {t('typography')} · {inventory.type.length}
             </Section>
-            {inventory.type.map((tk) => (
-              <Specimen
-                key={tk.id}
-                sample={SAMPLE}
-                fontFamily={tk.fontFamily}
-                fontStyle={tk.fontStyle}
-                fontSize={tk.fontSize}
-                meta={
-                  <>
-                    <span>{Math.round(tk.fontSize)}px</span>
-                    <span>
-                      {tk.fontFamily} {tk.fontStyle}
-                    </span>
-                  </>
-                }
-              />
-            ))}
+            <p className="hint type-cleanup-hint">{t('typeCleanupHint')}</p>
+            <details className="inventory-details">
+              <summary>{t('rawTypography')}</summary>
+              <div className="inventory-details-body">
+                {inventory.type.map((tk) => (
+                  <Specimen
+                    key={tk.id}
+                    sample={SAMPLE}
+                    fontFamily={tk.fontFamily}
+                    fontStyle={tk.fontStyle}
+                    fontSize={tk.fontSize}
+                    meta={
+                      <>
+                        <span>{Math.round(tk.fontSize)}px</span>
+                        <span>
+                          {tk.fontFamily} {tk.fontStyle}
+                        </span>
+                      </>
+                    }
+                  />
+                ))}
+              </div>
+            </details>
           </>
         )}
 
@@ -917,9 +1124,15 @@ function MergeCard({
     group.kind === 'type'
       ? group.members.reduce((b, id) => ((typeById.get(id)?.usage ?? 0) > (typeById.get(b)?.usage ?? 0) ? id : b), group.members[0])
       : group.members[0]
+  const survivor = typeById.get(survivorId)
   return (
     <div className={`merge-card ${on ? 'on' : 'off'}`}>
       <div style={{ flex: 1, minWidth: 0 }}>
+        <div className="merge-kicker">
+          {group.kind === 'type'
+            ? `${survivor?.fontFamily ?? ''} ${survivor?.fontStyle ?? ''} · ${group.members.length} → 1`
+            : `${group.members.length} → 1`}
+        </div>
         <div className="merge-vis">
           <span className="merge-before">
             {group.kind === 'color'
@@ -940,7 +1153,7 @@ function MergeCard({
           {group.kind === 'color' ? (
             <span className="dot" style={{ background: colorById.get(survivorId)?.hex }} />
           ) : (
-            <span className="chip">{typeById.get(survivorId) ? `${Math.round(typeById.get(survivorId)!.fontSize)}px` : '1'}</span>
+            <span className="chip">{survivor ? `${Math.round(survivor.fontSize)}px` : '1'}</span>
           )}
         </div>
         <div className="merge-reason">{group.reason}</div>
@@ -954,33 +1167,8 @@ function MergeCard({
 
 // --- 3. Generate (AI) -------------------------------------------------------
 
-// Every provider is now live. Copy-paste is the fallback (no network). Hosted
-// providers route through the optional local relay when settings.useRelay is on.
-const PROVIDERS: { value: PluginSettings['provider']; live: boolean }[] = [
-  { value: 'copy-paste', live: true },
-  { value: 'anthropic', live: true },
-  { value: 'openai', live: true },
-  { value: 'cerebras', live: true },
-  { value: 'gemini', live: true },
-  { value: 'groq', live: true },
-  { value: 'grok', live: true },
-  { value: 'deepseek', live: true },
-  { value: 'openrouter', live: true },
-  { value: 'local', live: true },
-]
-
-/** Per-provider key writer that prefers the new map but mirrors to the legacy
- *  `apiKey` field so older state stays consistent for the active provider. */
-function writeProviderKey(
-  settings: PluginSettings,
-  set: <K extends keyof PluginSettings>(k: K, v: PluginSettings[K]) => void,
-  provider: LiveProvider,
-  value: string,
-) {
-  const next = { ...(settings.apiKeys || {}), [provider]: value }
-  set('apiKeys', next)
-  if (provider === settings.provider) set('apiKey', value)
-}
+// Copy-paste is the no-network fallback. Hosted providers use the fixed relay.
+const PROVIDERS = Object.keys(PROVIDER_CAPABILITIES) as Provider[]
 
 function writeProviderModel(
   settings: PluginSettings,
@@ -988,39 +1176,27 @@ function writeProviderModel(
   provider: LiveProvider,
   value: string,
 ) {
-  const next = { ...(settings.models || {}), [provider]: value }
+  const next = { ...settings.models, [provider]: value }
   set('models', next)
-  if (provider === settings.provider) set('model', value)
 }
 
 // --- 3. Generate (AI) — its own step, reached from Review --------------------
-// Two modes by provider: copy-paste (build prompt, paste reply) or api (live
-// round-trip to any of 9 backends). Hosted providers can be routed through the
-// local CORS relay (npx lintsense-relay) when direct browser calls are blocked.
+// Two modes: copy-paste or a live provider request using its fixed transport.
 function Generate(props: {
   t: Translator
   inventory: Inventory
   groups: MergeGroup[]
   settings: PluginSettings
   set: <K extends keyof PluginSettings>(k: K, v: PluginSettings[K]) => void
+  credentials: SessionCredentials
+  setCredential: (provider: LiveProvider, value: string) => void
   keyHexes: KeyColors
   onBack: () => void
   onParsed: (s: DesignSystem) => void
 }) {
-  const { t, inventory, groups, settings, set, keyHexes, onBack, onParsed } = props
+  const { t, inventory, groups, settings, set, credentials, setCredential, keyHexes, onBack, onParsed } = props
   const provider = settings.provider
-  const setProvider = (p: PluginSettings['provider']) => {
-    set('provider', p)
-    // When switching to a live provider, also mirror its saved key/model into
-    // the legacy single-field slots so the rest of the UI sees a coherent view.
-    if (p !== 'copy-paste') {
-      const lp = p as LiveProvider
-      const k = settings.apiKeys?.[lp]
-      const m = settings.models?.[lp]
-      if (k !== undefined) set('apiKey', k)
-      if (m !== undefined) set('model', m)
-    }
-  }
+  const setProvider = (nextProvider: Provider) => set('provider', nextProvider)
   const prompt = useMemo(
     () => buildPrompt(inventory, groups, keyHexes, settings.customRules, { scale: settings.scale, neutralFamily: settings.neutralFamily }),
     [inventory, groups, keyHexes, settings.customRules, settings.scale, settings.neutralFamily],
@@ -1037,15 +1213,16 @@ function Generate(props: {
 
   const kind: 'paste' | 'api' = provider === 'copy-paste' ? 'paste' : 'api'
   const liveProvider = (provider === 'copy-paste' ? 'anthropic' : provider) as LiveProvider
-  const meta = PROVIDER_META[liveProvider]
-  const currentKey = keyFor(liveProvider, settings)
+  const meta = PROVIDER_CAPABILITIES[liveProvider]
+  const currentKey = keyFor(liveProvider, credentials)
   const currentModel = modelFor(liveProvider, settings)
+  const localBaseUrl = normalizeLocalBaseUrl(settings.baseUrl)
   const anthropicModel = (ANTHROPIC_MODELS as readonly string[]).includes(currentModel) ? currentModel : DEFAULT_ANTHROPIC_MODEL
 
   async function runGenerate() {
     setGenBusy(true)
     setGenError(null)
-    const result = await generateSystem(liveProvider, prompt, settings)
+    const result = await generateSystem(liveProvider, prompt, settings, credentials)
     setGenBusy(false)
     if (result.ok) onParsed(result.system)
     else setGenError(result.error)
@@ -1057,16 +1234,10 @@ function Generate(props: {
         <Section>{t('provider')}</Section>
         <div className="provider-grid">
           {PROVIDERS.map((p) => (
-            <button
-              key={p.value}
-              className={`provider-card${provider === p.value ? ' active' : ''}`}
-              onClick={() => p.live && setProvider(p.value)}
-              disabled={!p.live}
-              style={!p.live ? { cursor: 'default', opacity: 0.7 } : undefined}
-            >
-              <span className={p.live ? 'badge-live' : 'badge-soon'}>{p.live ? t('live') : t('soon')}</span>
-              <div className="pname">{t(`prov_${p.value}` as never)}</div>
-              <div className="pdesc">{t(`provd_${p.value}` as never)}</div>
+            <button key={p} className={`provider-card${provider === p ? ' active' : ''}`} onClick={() => setProvider(p)}>
+              <span className="badge-live">{t('live')}</span>
+              <div className="pname">{t(`prov_${p}` as never)}</div>
+              <div className="pdesc">{t(`provd_${p}` as never)}</div>
             </button>
           ))}
         </div>
@@ -1126,46 +1297,81 @@ function Generate(props: {
             {liveProvider === 'local' ? (
               <>
                 <Section>{t('baseUrl')}</Section>
-                <Field value={settings.baseUrl} placeholder="http://localhost:11434" ariaLabel={t('baseUrl')} onChange={(v) => set('baseUrl', v)} />
-                <p className="hint" style={{ marginTop: 6 }}>{t('baseUrlHint')}</p>
+                <Select
+                  options={[
+                    ...(!localBaseUrl && settings.baseUrl ? [{ value: settings.baseUrl, label: t('localServerUnsupported') }] : []),
+                    { value: LOCAL_BASE_URLS[0], label: t('localServerOllama') },
+                    { value: LOCAL_BASE_URLS[1], label: t('localServerLmStudio') },
+                  ]}
+                  value={localBaseUrl ?? settings.baseUrl}
+                  onChange={(v) => set('baseUrl', v)}
+                />
+                <p className="hint" style={{ marginTop: 6 }}>
+                  {t('baseUrlHint')}
+                </p>
                 <Section>{t('model')}</Section>
-                <Field value={currentModel} placeholder={t('localModelPlaceholder')} ariaLabel={t('model')} onChange={(v) => writeProviderModel(settings, set, 'local', v)} />
+                <Field
+                  value={currentModel}
+                  placeholder={t('localModelPlaceholder')}
+                  ariaLabel={t('model')}
+                  onChange={(v) => writeProviderModel(settings, set, 'local', v)}
+                />
                 <Section>{t('apiKeyOptional')}</Section>
-                <Field password value={currentKey} placeholder={t('apiKeyOptionalPlaceholder')} ariaLabel={t('apiKeyOptional')} onChange={(v) => writeProviderKey(settings, set, 'local', v)} />
+                <Field
+                  password
+                  value={currentKey}
+                  placeholder={t('apiKeyOptionalPlaceholder')}
+                  ariaLabel={t('apiKeyOptional')}
+                  onChange={(v) => setCredential('local', v)}
+                />
               </>
             ) : liveProvider === 'anthropic' ? (
               <>
                 <Section>{t('apiKey')}</Section>
-                <Field password value={currentKey} placeholder={t('apiKeyPlaceholder')} ariaLabel={t('apiKey')} onChange={(v) => writeProviderKey(settings, set, 'anthropic', v)} />
-                <p className="hint" style={{ marginTop: 6 }}>{t('apiKeyHint')}</p>
+                <Field
+                  password
+                  value={currentKey}
+                  placeholder={t('apiKeyPlaceholder')}
+                  ariaLabel={t('apiKey')}
+                  onChange={(v) => setCredential('anthropic', v)}
+                />
+                <p className="hint" style={{ marginTop: 6 }}>
+                  {t('apiKeyHint')}
+                </p>
                 <Section>{t('model')}</Section>
-                <Select options={ANTHROPIC_MODELS.map((m) => ({ value: m, label: m }))} value={anthropicModel} onChange={(v) => writeProviderModel(settings, set, 'anthropic', v)} />
+                <Select
+                  options={ANTHROPIC_MODELS.map((m) => ({ value: m, label: m }))}
+                  value={anthropicModel}
+                  onChange={(v) => writeProviderModel(settings, set, 'anthropic', v)}
+                />
               </>
             ) : (
               <>
-                <Section>{meta.label} {t('apiKey')}</Section>
-                <Field password value={currentKey} placeholder={`${meta.label} API key`} ariaLabel={`${meta.label} ${t('apiKey')}`} onChange={(v) => writeProviderKey(settings, set, liveProvider, v)} />
-                <p className="hint" style={{ marginTop: 6 }}>{t('apiKeyHint')}</p>
+                <Section>
+                  {meta.label} {t('apiKey')}
+                </Section>
+                <Field
+                  password
+                  value={currentKey}
+                  placeholder={`${meta.label} API key`}
+                  ariaLabel={`${meta.label} ${t('apiKey')}`}
+                  onChange={(v) => setCredential(liveProvider, v)}
+                />
+                <p className="hint" style={{ marginTop: 6 }}>
+                  {t('apiKeyHint')}
+                </p>
                 <Section>{t('model')}</Section>
-                {meta.models.length > 0 ? (
-                  <Select
-                    options={[...meta.models, ...(meta.models.includes(currentModel as never) ? [] : currentModel ? [currentModel] : [])].map((m) => ({ value: m, label: m }))}
-                    value={meta.models.includes(currentModel as never) ? currentModel : meta.defaultModel}
-                    onChange={(v) => writeProviderModel(settings, set, liveProvider, v)}
-                  />
-                ) : (
-                  <Field value={currentModel} placeholder={meta.defaultModel} ariaLabel={t('model')} onChange={(v) => writeProviderModel(settings, set, liveProvider, v)} />
-                )}
+                <Field
+                  value={currentModel}
+                  placeholder={meta.defaultModel}
+                  ariaLabel={t('model')}
+                  onChange={(v) => writeProviderModel(settings, set, liveProvider, v)}
+                />
+                <p className="hint" style={{ marginTop: 6 }}>
+                  {meta.models.join(' · ')}
+                </p>
                 <Section>{t('useRelay')}</Section>
-                <Row label={t('useRelayLabel')}>
-                  <Toggle checked={!!settings.useRelay} onChange={(v) => set('useRelay', v)} label={t('useRelayLabel')} />
-                </Row>
-                {settings.useRelay && (
-                  <>
-                    <Field value={settings.relayUrl || 'http://localhost:8787'} placeholder="http://localhost:8787" ariaLabel={t('relayUrl')} onChange={(v) => set('relayUrl', v)} />
-                    <p className="hint" style={{ marginTop: 6 }}>{t('relayHint')}</p>
-                  </>
-                )}
+                <p className="hint">{t('relayHint', { url: RELAY_URL })}</p>
               </>
             )}
 
@@ -1177,11 +1383,15 @@ function Generate(props: {
             {genBusy && (
               <div style={{ marginTop: 12 }}>
                 <ProgressBar />
-                <div className="hint" style={{ textAlign: 'center', marginTop: 8 }}>{t('generating')}</div>
+                <div className="hint" style={{ textAlign: 'center', marginTop: 8 }}>
+                  {t('generating')}
+                </div>
               </div>
             )}
             {genError && (
-              <div className="banner" style={{ marginTop: 10, textAlign: 'left' }}>{genError}</div>
+              <div className="banner" style={{ marginTop: 10, textAlign: 'left' }}>
+                {genError}
+              </div>
             )}
           </>
         )}
@@ -1194,11 +1404,11 @@ function Generate(props: {
           <button className="btn-primary" disabled={genBusy} onClick={runGenerate}>
             <SparkIcon size={12} /> {genBusy ? t('generating') : t('generate')}
           </button>
-        ) : (
+        ) : kind === 'paste' ? (
           <button className="btn-primary" disabled={!parsed || !parsed.ok} onClick={() => parsed && parsed.ok && onParsed(parsed.system)}>
             {t('useSystem')}
           </button>
-        )}
+        ) : null}
       </div>
     </>
   )
@@ -1214,48 +1424,108 @@ function SuggestionPanel(props: {
   suggestions: MergeSuggestion[]
   accepted: Record<string, boolean>
   onToggle: (id: string) => void
-  onToggleAll: (v: boolean) => void
+  impacts: Record<string, MergeImpactView>
+  onRequestImpact: (suggestionId: string, key: string, before: DesignSystem, after: DesignSystem) => void
+  sealed: boolean
   embedded?: boolean
 }) {
-  const { t, base, suggestions, accepted, onToggle, onToggleAll, embedded } = props
+  const { t, base, suggestions, accepted, onToggle, impacts, onRequestImpact, sealed, embedded } = props
   if (!suggestions.length) return null
   const recommended = suggestions.filter((s) => s.tier === 'recommended')
   const optional = suggestions.filter((s) => s.tier !== 'recommended')
   const onCount = suggestions.filter((s) => accepted[s.id]).length
+  const impactContextFor = (suggestion: MergeSuggestion) => {
+    const withoutCurrent = new Set(suggestions.filter((item) => item.id !== suggestion.id && accepted[item.id]).map((item) => item.id))
+    const before = replayMergeSuggestions(base, withoutCurrent).system
+    const applied = applyMerge(before, suggestion)
+    const key = `${fingerprintSystem(before)}>${fingerprintSystem(applied.system)}`
+    return { before, after: applied.system, dryRun: applied.dryRun, key }
+  }
   return (
     <div style={{ marginBottom: 12 }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: embedded ? 'flex-end' : 'space-between' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
         {!embedded && (
           <Section>
             {t('mergeSuggestions')} · {onCount}/{suggestions.length}
           </Section>
         )}
-        <div style={{ display: 'flex', gap: 6, marginTop: embedded ? 6 : 12 }}>
-          <button className="btn-ghost" style={{ padding: '2px 6px', fontSize: 11 }} onClick={() => onToggleAll(true)}>
-            {t('acceptAll')}
-          </button>
-          <button className="btn-ghost" style={{ padding: '2px 6px', fontSize: 11 }} onClick={() => onToggleAll(false)}>
-            {t('acceptNone')}
-          </button>
-        </div>
+        <span className="hint" style={{ margin: embedded ? '6px 0 0' : '12px 0 0' }}>
+          {sealed ? t('mergeSealed') : t('mergeRefineBoundary')}
+        </span>
       </div>
       {recommended.length > 0 && <div className="role-cat">{t('tierRecommended')}</div>}
-      {recommended.map((s) => (
-        <SuggestionCard key={s.id} base={base} s={s} on={!!accepted[s.id]} onToggle={() => onToggle(s.id)} />
-      ))}
+      {recommended.map((s) => {
+        const context = impactContextFor(s)
+        return (
+          <SuggestionCard
+            key={s.id}
+            t={t}
+            base={base}
+            suggestion={s}
+            dryRun={context.dryRun}
+            impactBefore={context.before}
+            impactAfter={context.after}
+            impactKey={context.key}
+            impact={impacts[s.id]}
+            applied={!!accepted[s.id]}
+            sealed={sealed}
+            onRequestImpact={onRequestImpact}
+            onToggle={() => onToggle(s.id)}
+          />
+        )
+      })}
       {optional.length > 0 && <div className="role-cat">{t('tierOptional')}</div>}
-      {optional.map((s) => (
-        <SuggestionCard key={s.id} base={base} s={s} on={!!accepted[s.id]} onToggle={() => onToggle(s.id)} />
-      ))}
+      {optional.map((s) => {
+        const context = impactContextFor(s)
+        return (
+          <SuggestionCard
+            key={s.id}
+            t={t}
+            base={base}
+            suggestion={s}
+            dryRun={context.dryRun}
+            impactBefore={context.before}
+            impactAfter={context.after}
+            impactKey={context.key}
+            impact={impacts[s.id]}
+            applied={!!accepted[s.id]}
+            sealed={sealed}
+            onRequestImpact={onRequestImpact}
+            onToggle={() => onToggle(s.id)}
+          />
+        )
+      })}
     </div>
   )
 }
 
-function SuggestionCard({ base, s, on, onToggle }: { base: DesignSystem; s: MergeSuggestion; on: boolean; onToggle: () => void }) {
+function SuggestionCard(props: {
+  t: Translator
+  base: DesignSystem
+  suggestion: MergeSuggestion
+  dryRun: MergeDryRun
+  impactBefore: DesignSystem
+  impactAfter: DesignSystem
+  impactKey: string
+  impact?: MergeImpactView
+  applied: boolean
+  sealed: boolean
+  onRequestImpact: (suggestionId: string, key: string, before: DesignSystem, after: DesignSystem) => void
+  onToggle: () => void
+}) {
+  const { t, base, suggestion: s, dryRun, impactBefore, impactAfter, impactKey, impact, applied, sealed, onRequestImpact, onToggle } = props
+  const [expanded, setExpanded] = useState(false)
+  const [previewing, setPreviewing] = useState(false)
+  useEffect(() => {
+    if (expanded && dryRun.canApply && impact?.key !== impactKey) {
+      onRequestImpact(s.id, impactKey, impactBefore, impactAfter)
+    }
+  }, [expanded, dryRun.canApply, impact?.key, impactKey, impactBefore, impactAfter, onRequestImpact, s.id])
   // Visuals come from the BASE system: an accepted suggestion removes its `from`
   // items from the merged system, so we'd lose the before→after picture otherwise.
   const colorVal = (name: string) => base.colorPrimitives.find((p) => p.name === name)?.value
-  const sizeOf = (name: string) => base.textTokens.find((tk) => tk.name === name)?.fontSize
+  const tokenOf = (name: string) => base.textTokens.find((token) => token.name === name)
+  const sizeOf = (name: string) => tokenOf(name)?.fontSize
   const sizeChip = (name: string) => {
     const px = sizeOf(name)
     return px != null ? `${Math.round(px)}px` : name
@@ -1268,8 +1538,25 @@ function SuggestionCard({ base, s, on, onToggle }: { base: DesignSystem; s: Merg
     ) : (
       <span className="chip">{s.into}</span>
     )
+  const destinationToken = s.kind === 'size' ? tokenOf(s.into) : undefined
+  const removedCount =
+    dryRun.before.colorPrimitives +
+    dryRun.before.semanticColors +
+    dryRun.before.textTokens -
+    dryRun.after.colorPrimitives -
+    dryRun.after.semanticColors -
+    dryRun.after.textTokens
   return (
-    <div className={`merge-card ${on ? 'on' : 'off'}`}>
+    <div
+      className={`merge-card ${applied ? 'on' : 'off'}`}
+      tabIndex={0}
+      onMouseEnter={() => setPreviewing(true)}
+      onMouseLeave={() => setPreviewing(false)}
+      onFocus={() => setPreviewing(true)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setPreviewing(false)
+      }}
+    >
       <div style={{ flex: 1, minWidth: 0 }}>
         <div className="merge-vis">
           <span className="merge-before">
@@ -1286,12 +1573,197 @@ function SuggestionCard({ base, s, on, onToggle }: { base: DesignSystem; s: Merg
           <span className="merge-arrow">→</span>
           {survivor}
         </div>
-        <div className="merge-reason">{s.rationale || s.into}</div>
+        <div className="merge-reason">{s.rationale}</div>
+        {previewing && s.kind === 'color' && (
+          <div style={{ display: 'flex', gap: 4, marginTop: 6 }}>
+            {[...s.from, s.into].map((name) => (
+              <span
+                key={name}
+                title={name}
+                style={{ width: 28, height: 18, borderRadius: 4, background: colorVal(name), border: '1px solid var(--border)' }}
+              />
+            ))}
+          </div>
+        )}
+        {previewing && destinationToken && (
+          <div
+            style={{
+              marginTop: 6,
+              fontFamily: destinationToken.fontFamily,
+              fontStyle: /italic|oblique/i.test(destinationToken.fontStyle) ? 'italic' : 'normal',
+              fontWeight: destinationToken.fontStyle,
+              fontSize: Math.min(destinationToken.fontSize, 24),
+            }}
+          >
+            {SAMPLE}
+          </div>
+        )}
+        <button
+          type="button"
+          className="btn-ghost"
+          style={{ padding: '2px 6px', fontSize: 11, marginTop: 6 }}
+          onClick={() => setExpanded((value) => !value)}
+          aria-expanded={expanded}
+        >
+          {expanded ? t('mergeHideImpact') : t('mergeShowImpact')}
+        </button>
+        {expanded && (
+          <div className="hint" style={{ marginTop: 6 }}>
+            <div>{t('mergeImpactCounts', { removed: removedCount, moved: dryRun.sourceIdsMoved.length })}</div>
+            <div>
+              {t('mergeImpactLinks', {
+                aliases: dryRun.aliasesRepointed.length,
+                axes: dryRun.removedAxisKeys.length,
+              })}
+            </div>
+            {!dryRun.canApply ? (
+              <div>{t('mergeDocumentImpactUnavailable')}</div>
+            ) : impact?.key !== impactKey || impact.pending || !impact.result ? (
+              <div>{t('mergeDocumentImpactLoading')}</div>
+            ) : (
+              <>
+                <div>
+                  {t('mergeDocumentImpactBefore', {
+                    colors: impact.result.before.rebindColors,
+                    text: impact.result.before.rebindText,
+                    styles: impact.result.before.styles,
+                  })}
+                </div>
+                <div>
+                  {t('mergeDocumentImpactAfter', {
+                    colors: impact.result.after.rebindColors,
+                    text: impact.result.after.rebindText,
+                    styles: impact.result.after.styles,
+                  })}
+                </div>
+                <div>
+                  {t('mergeDocumentImpactChanged', {
+                    colors: impact.result.changed.rebindColors,
+                    text: impact.result.changed.rebindText,
+                    styles: impact.result.changed.styles,
+                  })}
+                </div>
+              </>
+            )}
+            <div>{t('mergeDocumentBoundary')}</div>
+            {dryRun.conflicts.map((conflict) => (
+              <div key={`${conflict.code}:${conflict.item ?? ''}`} style={{ color: 'var(--danger)' }}>
+                {conflict.message}
+              </div>
+            ))}
+          </div>
+        )}
       </div>
-      <span className="merge-toggle">
-        <Toggle checked={on} onChange={onToggle} label={s.rationale || `${s.from.join(', ')} → ${s.into}`} />
-      </span>
+      <button
+        type="button"
+        className={applied ? 'btn-ghost' : 'btn'}
+        disabled={sealed || (!applied && !dryRun.canApply)}
+        onClick={onToggle}
+        title={!applied && !dryRun.canApply ? dryRun.conflicts.map((conflict) => conflict.message).join(' ') : undefined}
+      >
+        {applied ? t('mergeUndo') : t('mergeApply')}
+      </button>
     </div>
+  )
+}
+
+function healthRatioText(t: Translator, metric: HealthRatio | NamingConsistencyMetric): string {
+  const covered = 'covered' in metric ? metric.covered : metric.valid
+  if (metric.pct === null) {
+    return t('healthRatioUnavailable', { covered, total: metric.total })
+  }
+  return t('healthRatioValue', {
+    covered,
+    total: metric.total,
+    pct: Math.round(metric.pct),
+  })
+}
+
+function HealthPanel(props: { t: Translator; report: HealthReport; placement: 'refine' | 'done' }) {
+  const { t, report, placement } = props
+  const [open, setOpen] = useState(true)
+  const { metrics } = report
+  const driftRows = [
+    ['healthUnaliased', metrics.drift.unaliasedPrimitives],
+    ['healthOrphanRoles', metrics.drift.orphanSemanticRoles],
+    ['healthUnusedFamilies', metrics.drift.unusedFontFamilies],
+    ['healthUnusedWeights', metrics.drift.unusedFontWeights],
+    ['healthUnusedSizes', metrics.drift.unusedFontSizes],
+    ['healthUnusedLineHeights', metrics.drift.unusedLineHeights],
+    ['healthUnusedLetterSpacings', metrics.drift.unusedLetterSpacings],
+    ['healthAliasChains', metrics.drift.aliasChains],
+  ] as const
+  return (
+    <details
+      className="advanced"
+      style={{ marginTop: 12 }}
+      open={open}
+      onToggle={(event) => setOpen((event.currentTarget as HTMLDetailsElement).open)}
+    >
+      <summary>{t('healthTitle')}</summary>
+      <p className="hint" style={{ marginTop: 6 }}>
+        {placement === 'refine' ? t('healthRefineHint') : t('healthDoneHint')}
+      </p>
+      <div className="preflight" style={{ marginTop: 8 }}>
+        <div className="stat">
+          <span className="k">{t('healthColorCoverage')}</span>
+          <span className="v">{healthRatioText(t, metrics.colorCoverage)}</span>
+        </div>
+        <div className="stat">
+          <span className="k">{t('healthTypeCoverage')}</span>
+          <span className="v">{healthRatioText(t, metrics.typeCoverage)}</span>
+        </div>
+        <div className="stat">
+          <span className="k">{t('healthNaming')}</span>
+          <span className="v">{healthRatioText(t, metrics.namingConsistency)}</span>
+        </div>
+        <div className="stat">
+          <span className="k">{t('healthContrastFailures')}</span>
+          <span className="v">{metrics.contrastFailureCount}</span>
+        </div>
+      </div>
+      <p className="hint" style={{ marginTop: 6 }}>
+        {t('healthContrastNote')}
+      </p>
+      <div className="role-cat">{t('healthDrift')}</div>
+      <div className="preflight">
+        {driftRows.map(([label, value]) => (
+          <div className="stat" key={label}>
+            <span className="k">{t(label)}</span>
+            <span className="v">{value}</span>
+          </div>
+        ))}
+      </div>
+      <div className="role-cat">{t('healthFindings')}</div>
+      {HEALTH_FINDING_LEVELS.map((level) => {
+        const findings = report.findings.filter((finding) => finding.level === level)
+        return (
+          <div key={level} style={{ marginTop: 8 }}>
+            <div className="summary">
+              {t(level === 'error' ? 'healthErrors' : level === 'warn' ? 'healthWarnings' : 'healthInfo', { n: findings.length })}
+            </div>
+            {findings.length === 0 ? (
+              <div className="hint" style={{ marginTop: 4 }}>
+                {t('healthGroupEmpty')}
+              </div>
+            ) : (
+              <div style={{ fontSize: 11, lineHeight: 1.6, marginTop: 4 }}>
+                {findings.map((finding, index) => (
+                  <div
+                    key={`${finding.code}:${index}`}
+                    style={{
+                      color: finding.level === 'error' ? 'var(--danger)' : finding.level === 'warn' ? 'var(--warn)' : 'var(--faint)',
+                    }}
+                  >
+                    · [{finding.code}] {finding.message}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )
+      })}
+    </details>
   )
 }
 
@@ -1332,9 +1804,10 @@ function NameIdeasButton({ open, onClick }: { open: boolean; onClick: () => void
 
 function Refine(props: {
   t: Translator
-  base: DesignSystem // pre-merge system — used for suggestion-card visuals
-  system: DesignSystem // merged (canonical) — used to render token rows
-  finalSystem: DesignSystem // merged + renamed — used to validate/export/apply
+  base: DesignSystem // current curated pre-merge system for card visuals/dry-runs
+  canonicalSystem: DesignSystem // pre-rename names used by overlay state
+  system: DesignSystem // current curated + merged system
+  finalSystem: DesignSystem // exact system used by preview/export/apply
   inventory: Inventory // source contexts for the per-token name picker
   settings: PluginSettings
   set: <K extends keyof PluginSettings>(k: K, v: PluginSettings[K]) => void
@@ -1345,15 +1818,40 @@ function Refine(props: {
   suggestions: MergeSuggestion[]
   accepted: Record<string, boolean>
   onToggleMerge: (id: string) => void
-  onToggleAllMerges: (v: boolean) => void
+  mergeImpacts: Record<string, MergeImpactView>
+  onRequestMergeImpact: (suggestionId: string, key: string, before: DesignSystem, after: DesignSystem) => void
   preview: PreviewResult | null
   busy: boolean
+  mergeControlsSealed: boolean
   onBack: () => void
   onApply: () => void
 }) {
-  const { t, base, system, finalSystem, inventory, settings, set, renames, onRename, onRepoint, onSwap, suggestions, accepted, onToggleMerge, onToggleAllMerges, preview, busy, onBack, onApply } = props
+  const {
+    t,
+    base,
+    canonicalSystem,
+    system,
+    finalSystem,
+    inventory,
+    settings,
+    set,
+    renames,
+    onRename,
+    onRepoint,
+    onSwap,
+    suggestions,
+    accepted,
+    onToggleMerge,
+    mergeImpacts,
+    onRequestMergeImpact,
+    preview,
+    busy,
+    mergeControlsSealed,
+    onBack,
+    onApply,
+  } = props
   const [tab, setTab] = useState<RefineTab>(system.semanticColors.length ? 'semantic' : 'colors')
-  const [showMerges, setShowMerges] = useState(false)
+  const [showMerges, setShowMerges] = useState(true)
   // Per-token "name ideas" picker: which row's candidate chips are open, keyed
   // by `${scope}:${canonicalName}`. Context comes from each token's source nodes.
   const [openNames, setOpenNames] = useState<string | null>(null)
@@ -1377,18 +1875,29 @@ function Refine(props: {
   // active mode (swatch, contrast, repoint, swap all reflect it).
   const hasDark = (system.modes?.length ?? 1) > 1
   const [activeMode, setActiveMode] = useState<ModeKey>('light')
-  useEffect(() => { if (!hasDark) setActiveMode('light') }, [hasDark])
+  useEffect(() => {
+    if (!hasDark) setActiveMode('light')
+  }, [hasDark])
   // The primitive a role resolves to in the active mode.
-  const aliasFor = (s: DesignSystem['semanticColors'][number]) => (activeMode === 'dark' ? s.darkAlias ?? s.alias : s.alias)
+  const aliasFor = (s: DesignSystem['semanticColors'][number]) => (activeMode === 'dark' ? (s.darkAlias ?? s.alias) : s.alias)
   // Swap arming: first ⇄ click selects a source role, second swaps the two colors.
   const [swapArm, setSwapArm] = useState<string | null>(null)
   // Clear an armed swap when switching tabs or modes — the role buttons differ.
   useEffect(() => setSwapArm(null), [tab, activeMode])
   // Primitive options for the repoint dropdowns (canonical value, renamed label).
+  const currentPrimitiveNames = useMemo(() => new Set(system.colorPrimitives.map((primitive) => primitive.name)), [system.colorPrimitives])
   const primOptions = useMemo(
-    () => system.colorPrimitives.map((p) => ({ value: p.name, label: renames.prim[p.name] ?? p.name })),
-    [system.colorPrimitives, renames.prim],
+    () =>
+      canonicalSystem.colorPrimitives
+        .filter((primitive) => currentPrimitiveNames.has(renames.prim[primitive.name] ?? primitive.name))
+        .map((primitive) => ({
+          value: primitive.name,
+          label: renames.prim[primitive.name] ?? primitive.name,
+        })),
+    [canonicalSystem.colorPrimitives, currentPrimitiveNames, renames.prim],
   )
+  const canonicalName = (scope: keyof RenameMaps, current: string) =>
+    Object.entries(renames[scope]).find(([, renamed]) => renamed === current)?.[0] ?? current
   const tapSwap = (role: string) => {
     if (swapArm === null) setSwapArm(role)
     else if (swapArm === role) setSwapArm(null)
@@ -1401,13 +1910,14 @@ function Refine(props: {
   const primGroups = useMemo(() => groupPrimitives(system.colorPrimitives), [system.colorPrimitives])
   // Validate the FINAL (merged + renamed) names — that's what Apply will write.
   const issues = useMemo(() => validateSystem(finalSystem), [finalSystem])
+  const health = useMemo(() => auditHealth(finalSystem, inventory), [finalSystem, inventory])
   const issueFor = (scope: 'primitive' | 'semantic' | 'text', index: number) => issues.some((i) => i.scope === scope && i.index === index)
 
   // Each row is keyed by its canonical (post-merge) name and shows the rename
   // override; editing updates the overlay so a later merge toggle re-derives clean.
-  const primName = (canonical: string) => renames.prim[canonical] ?? canonical
-  const semName = (canonical: string) => renames.sem[canonical] ?? canonical
-  const textName = (canonical: string) => renames.text[canonical] ?? canonical
+  const primName = (current: string) => current
+  const semName = (current: string) => current
+  const textName = (current: string) => current
 
   // Background for contrast checks: the canvas/background semantic in the ACTIVE
   // mode (so Dark roles are checked against the dark canvas), else white/black.
@@ -1447,11 +1957,31 @@ function Refine(props: {
           </div>
         </div>
         {suggestions.length > 0 && (
-          <details className="merges-details" open={showMerges} onToggle={(e) => setShowMerges((e.target as HTMLDetailsElement).open)}>
+          <details
+            className="merges-details optimization"
+            open={showMerges}
+            onToggle={(e) => setShowMerges((e.target as HTMLDetailsElement).open)}
+          >
             <summary>
-              {t('mergeSuggestions')} · {mergesOn}/{suggestions.length}
+              <span>
+                <b>{t('optimizationTitle')}</b>
+                <small>{t('optimizationSummary', { raw: inventory.type.length, result: system.textTokens.length })}</small>
+              </span>
+              <span className="optimization-count">
+                {mergesOn}/{suggestions.length}
+              </span>
             </summary>
-            <SuggestionPanel embedded t={t} base={base} suggestions={suggestions} accepted={accepted} onToggle={onToggleMerge} onToggleAll={onToggleAllMerges} />
+            <SuggestionPanel
+              embedded
+              t={t}
+              base={base}
+              suggestions={suggestions}
+              accepted={accepted}
+              onToggle={onToggleMerge}
+              impacts={mergeImpacts}
+              onRequestImpact={onRequestMergeImpact}
+              sealed={mergeControlsSealed}
+            />
           </details>
         )}
         {busy && (
@@ -1459,6 +1989,7 @@ function Refine(props: {
             <ProgressBar />
           </div>
         )}
+        <HealthPanel t={t} report={health} placement="refine" />
 
         <Segmented
           value={tab}
@@ -1486,7 +2017,9 @@ function Refine(props: {
                       { label: t('modeDark'), value: 'dark' },
                     ]}
                   />
-                  <p className="hint" style={{ marginTop: 6 }}>{t('modeEditHint')}</p>
+                  <p className="hint" style={{ marginTop: 6 }}>
+                    {t('modeEditHint')}
+                  </p>
                 </div>
               )}
               {semByCat.map(([cat, items]) => (
@@ -1508,24 +2041,38 @@ function Refine(props: {
                             className={`name-input${issueFor('semantic', i) ? ' bad' : ''}`}
                             value={semName(s.name)}
                             aria-label={t('semantic')}
-                            onChange={(e) => onRename('sem', s.name, e.target.value)}
+                            onChange={(e) => onRename('sem', canonicalName('sem', s.name), e.target.value)}
                           />
                           {isText && <ContrastBadge ratio={ratio} title={t('contrastTitle', { ratio: ratio.toFixed(2) })} />}
-                          <Select options={primOptions} value={alias} onChange={(v) => onRepoint(activeMode, s.name, v)} />
+                          <Select
+                            options={primOptions}
+                            value={canonicalName('prim', alias)}
+                            onChange={(v) => onRepoint(activeMode, canonicalName('sem', s.name), v)}
+                          />
                           <NameIdeasButton open={openNames === key} onClick={() => toggleNames(key)} />
                           <button
                             type="button"
                             className="step-btn"
-                            aria-pressed={swapArm === s.name}
-                            aria-label={swapArm === s.name ? t('swapArmed', { name: s.name }) : t('swapRole')}
+                            aria-pressed={swapArm === canonicalName('sem', s.name)}
+                            aria-label={swapArm === canonicalName('sem', s.name) ? t('swapArmed', { name: s.name }) : t('swapRole')}
                             title={t('swapRole')}
-                            style={swapArm === s.name ? { outline: '1px solid var(--accent)', color: 'var(--accent)' } : undefined}
-                            onClick={() => tapSwap(s.name)}
+                            style={
+                              swapArm === canonicalName('sem', s.name)
+                                ? { outline: '1px solid var(--accent)', color: 'var(--accent)' }
+                                : undefined
+                            }
+                            onClick={() => tapSwap(canonicalName('sem', s.name))}
                           >
                             ⇄
                           </button>
                         </div>
-                        {openNames === key && <NameChips candidates={semanticRoleCandidates(s.name, primContexts(s.alias))} current={semName(s.name)} onPick={(n) => onRename('sem', s.name, n)} />}
+                        {openNames === key && (
+                          <NameChips
+                            candidates={semanticRoleCandidates(s.name, primContexts(s.alias))}
+                            current={semName(s.name)}
+                            onPick={(n) => onRename('sem', canonicalName('sem', s.name), n)}
+                          />
+                        )}
                       </div>
                     )
                   })}
@@ -1555,14 +2102,20 @@ function Refine(props: {
                           className={`name-input${issueFor('primitive', system.colorPrimitives.indexOf(p)) ? ' bad' : ''}`}
                           value={primName(p.name)}
                           aria-label={t('primitives')}
-                          onChange={(e) => onRename('prim', p.name, e.target.value)}
+                          onChange={(e) => onRename('prim', canonicalName('prim', p.name), e.target.value)}
                         />
                         <span className="hint" style={{ margin: 0 }}>
                           {p.value}
                         </span>
                         <NameIdeasButton open={openNames === key} onClick={() => toggleNames(key)} />
                       </div>
-                      {openNames === key && <NameChips candidates={primitiveNameCandidates(p.name, p.value)} current={primName(p.name)} onPick={(n) => onRename('prim', p.name, n)} />}
+                      {openNames === key && (
+                        <NameChips
+                          candidates={primitiveNameCandidates(p.name, p.value)}
+                          current={primName(p.name)}
+                          onPick={(n) => onRename('prim', canonicalName('prim', p.name), n)}
+                        />
+                      )}
                     </div>
                   )
                 })}
@@ -1596,12 +2149,18 @@ function Refine(props: {
                       className={`name-input${issueFor('text', i) ? ' bad' : ''}`}
                       value={textName(tkn.name)}
                       aria-label={t('type')}
-                      onChange={(e) => onRename('text', tkn.name, e.target.value)}
+                      onChange={(e) => onRename('text', canonicalName('text', tkn.name), e.target.value)}
                     />
                     <span className="badge">{tkn.fontStyle}</span>
                     <NameIdeasButton open={openNames === key} onClick={() => toggleNames(key)} />
                   </div>
-                  {openNames === key && <NameChips candidates={textNameCandidates(tkn.name, textContexts(tkn.fromIds ?? []))} current={textName(tkn.name)} onPick={(n) => onRename('text', tkn.name, n)} />}
+                  {openNames === key && (
+                    <NameChips
+                      candidates={textNameCandidates(tkn.name, textContexts(tkn.fromIds ?? []))}
+                      current={textName(tkn.name)}
+                      onPick={(n) => onRename('text', canonicalName('text', tkn.name), n)}
+                    />
+                  )}
                 </div>
               )
             })}
@@ -1633,7 +2192,13 @@ function Refine(props: {
           </div>
           <div className="stat" style={{ borderBottom: 'none', padding: '2px 0' }}>
             <span className="k">{t('willCreate')}</span>
-            <span className="v">{t('createCounts', { v: finalSystem.colorPrimitives.length, s: finalSystem.semanticColors.length, x: finalSystem.textTokens.length })}</span>
+            <span className="v">
+              {t('createCounts', {
+                v: finalSystem.colorPrimitives.length,
+                s: finalSystem.semanticColors.length,
+                x: finalSystem.textTokens.length,
+              })}
+            </span>
           </div>
           {hasDark && (
             <div className="stat" style={{ borderBottom: 'none', padding: '2px 0' }}>
@@ -1644,7 +2209,9 @@ function Refine(props: {
           {settings.rebindLayers && (
             <div className="stat" style={{ borderBottom: 'none', padding: '2px 0' }}>
               <span className="k">{t('willRebind')}</span>
-              <span className="v">{preview ? t('rebindCounts', { c: preview.rebindColors, t: preview.rebindText, s: preview.styles }) : '…'}</span>
+              <span className="v">
+                {preview ? t('rebindCounts', { c: preview.rebindColors, t: preview.rebindText, s: preview.styles }) : '…'}
+              </span>
             </div>
           )}
           {issues.length > 0 && (
@@ -1666,7 +2233,12 @@ function Refine(props: {
         <button className="btn" onClick={() => copyText(toDTCG(finalSystem))}>
           {t('exportDtcg')}
         </button>
-        <button className="btn-primary" disabled={busy || issues.length > 0} onClick={onApply} title={issues.length > 0 ? t('fixIssues', { n: issues.length }) : undefined}>
+        <button
+          className="btn-primary"
+          disabled={busy || issues.length > 0}
+          onClick={onApply}
+          title={issues.length > 0 ? t('fixIssues', { n: issues.length }) : undefined}
+        >
           {busy ? t('applying') : t('apply')}
         </button>
       </div>
@@ -1676,6 +2248,197 @@ function Refine(props: {
 
 // --- 5. Done ----------------------------------------------------------------
 
+const SNAPSHOT_DOMAIN_KEYS: Record<SnapshotDomain, StringKey> = {
+  colorPrimitive: 'versionDomainColorPrimitive',
+  semanticColor: 'versionDomainSemanticColor',
+  fontFamily: 'versionDomainFontFamily',
+  fontWeight: 'versionDomainFontWeight',
+  fontSize: 'versionDomainFontSize',
+  lineHeight: 'versionDomainLineHeight',
+  letterSpacing: 'versionDomainLetterSpacing',
+  textToken: 'versionDomainTextToken',
+}
+
+function snapshotErrorText(t: Translator, code: SnapshotStorageErrorCode): string {
+  if (code === 'save-failed') return t('versionSaveError')
+  if (code === 'delete-failed') return t('versionDeleteError')
+  return t('versionLoadError')
+}
+
+function shortSnapshotValue(value: string): string {
+  return value.length > 120 ? `${value.slice(0, 117)}...` : value
+}
+
+function VersionsPanel(props: {
+  t: Translator
+  locale: Locale
+  history: SnapshotHistory | null
+  pending: SnapshotOperation | null
+  error: SnapshotStorageErrorCode | null
+  onLoad: () => void
+  onSave: () => void
+  onDelete: (id: string) => void
+}) {
+  const { t, locale, history, pending, error, onLoad, onSave, onDelete } = props
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const snapshots = useMemo(() => history?.snapshots ?? [], [history])
+  const selectedIndex = Math.max(
+    0,
+    snapshots.findIndex((snapshot) => snapshot.id === selectedId),
+  )
+  const selected = snapshots[selectedIndex]
+  const previous = selected ? snapshots[selectedIndex + 1] : undefined
+  const diff = useMemo(() => (selected && previous ? diffSnapshots(previous, selected) : null), [selected, previous])
+
+  useEffect(() => {
+    if (snapshots.length === 0) {
+      setSelectedId(null)
+    } else if (!snapshots.some((snapshot) => snapshot.id === selectedId)) {
+      setSelectedId(snapshots[0].id)
+    }
+  }, [snapshots, selectedId])
+
+  const diffCount = diff
+    ? diff.added.length + diff.removed.length + diff.renamed.length + diff.valueChanged.length + diff.aliasChanged.length
+    : 0
+  return (
+    <div style={{ marginTop: 16 }}>
+      <Section>{t('versionsTitle')}</Section>
+      <p className="hint" style={{ marginTop: 0 }}>
+        {t('versionsHint')}
+      </p>
+      <button className="btn" style={{ width: '100%' }} disabled={pending !== null} onClick={onSave}>
+        {pending === 'save' ? t('versionSaving') : t('versionSave')}
+      </button>
+
+      {error && (
+        <div className="banner" style={{ marginTop: 8, textAlign: 'left' }}>
+          <div>{snapshotErrorText(t, error)}</div>
+          {error === 'read-failed' && (
+            <button className="btn" style={{ marginTop: 8 }} disabled={pending !== null} onClick={onLoad}>
+              {t('versionRetry')}
+            </button>
+          )}
+        </div>
+      )}
+      {history?.warning === 'corrupt-root' && (
+        <div className="banner" style={{ marginTop: 8, textAlign: 'left' }}>
+          {t('versionCorruptWarning')}
+        </div>
+      )}
+      {history?.warning === 'skipped-entries' && (
+        <div className="banner" style={{ marginTop: 8, textAlign: 'left' }}>
+          {t('versionSkippedWarning', { n: history.skipped })}
+        </div>
+      )}
+
+      {!history && pending === 'load' && <p className="hint">{t('versionLoading')}</p>}
+      {history && snapshots.length === 0 && <p className="hint">{t('versionEmpty')}</p>}
+      {snapshots.length > 0 && (
+        <>
+          <div className="next-actions" style={{ marginTop: 10 }}>
+            {snapshots.map((snapshot) => (
+              <div key={snapshot.id} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <button
+                  className="link-row"
+                  style={{
+                    flex: 1,
+                    background: snapshot.id === selected?.id ? 'var(--surface-2)' : undefined,
+                  }}
+                  onClick={() => setSelectedId(snapshot.id)}
+                >
+                  <span>{new Date(snapshot.createdAt).toLocaleString(locale)}</span>
+                  <span className="hint" style={{ margin: 0 }}>
+                    {snapshot.id === selected?.id ? t('versionSelected') : '›'}
+                  </span>
+                </button>
+                <button
+                  className="btn-ghost"
+                  disabled={pending !== null}
+                  onClick={() => onDelete(snapshot.id)}
+                  title={t('versionDelete')}
+                  aria-label={t('versionDelete')}
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+          </div>
+
+          <div style={{ marginTop: 12 }}>
+            <Section>{t('versionChanges')}</Section>
+            {!previous && <p className="hint">{t('versionNoPrevious')}</p>}
+            {diff && diffCount === 0 && <p className="hint">{t('versionNoChanges')}</p>}
+            {diff && diff.added.length > 0 && (
+              <div className="preflight" style={{ marginBottom: 8 }}>
+                <div className="summary">{t('versionAdded', { n: diff.added.length })}</div>
+                {diff.added.map((change) => (
+                  <div className="stat" key={`${change.domain}:${change.name}`}>
+                    <span className="k">{t(SNAPSHOT_DOMAIN_KEYS[change.domain])}</span>
+                    <span className="v">{change.name}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {diff && diff.removed.length > 0 && (
+              <div className="preflight" style={{ marginBottom: 8 }}>
+                <div className="summary">{t('versionRemoved', { n: diff.removed.length })}</div>
+                {diff.removed.map((change) => (
+                  <div className="stat" key={`${change.domain}:${change.name}`}>
+                    <span className="k">{t(SNAPSHOT_DOMAIN_KEYS[change.domain])}</span>
+                    <span className="v">{change.name}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {diff && diff.renamed.length > 0 && (
+              <div className="preflight" style={{ marginBottom: 8 }}>
+                <div className="summary">{t('versionRenamed', { n: diff.renamed.length })}</div>
+                {diff.renamed.map((change) => (
+                  <div className="stat" key={`${change.domain}:${change.beforeName}:${change.afterName}`}>
+                    <span className="k">{t(SNAPSHOT_DOMAIN_KEYS[change.domain])}</span>
+                    <span className="v">
+                      {change.beforeName} → {change.afterName}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {diff && diff.valueChanged.length > 0 && (
+              <div className="preflight" style={{ marginBottom: 8 }}>
+                <div className="summary">{t('versionValueChanged', { n: diff.valueChanged.length })}</div>
+                {diff.valueChanged.map((change) => (
+                  <div className="stat" key={`${change.domain}:${change.beforeName}:${change.afterName}`}>
+                    <span className="k">
+                      {t(SNAPSHOT_DOMAIN_KEYS[change.domain])} · {change.afterName}
+                    </span>
+                    <span className="v">
+                      {shortSnapshotValue(change.before)} → {shortSnapshotValue(change.after)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {diff && diff.aliasChanged.length > 0 && (
+              <div className="preflight" style={{ marginBottom: 8 }}>
+                <div className="summary">{t('versionAliasChanged', { n: diff.aliasChanged.length })}</div>
+                {diff.aliasChanged.map((change) => (
+                  <div className="stat" key={change.name}>
+                    <span className="k">{change.name}</span>
+                    <span className="v">
+                      L: {change.lightBefore} → {change.lightAfter}; D: {change.darkBefore} → {change.darkAfter}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
 function Done(props: {
   t: Translator
   result: ApplyResult
@@ -1684,13 +2447,36 @@ function Done(props: {
   verify: VerifySnapshot | null
   settings: PluginSettings
   devMode: boolean
+  snapshotHistory: SnapshotHistory | null
+  snapshotPending: SnapshotOperation | null
+  snapshotError: SnapshotStorageErrorCode | null
+  onLoadSnapshots: () => void
+  onSaveSnapshot: () => void
+  onDeleteSnapshot: (id: string) => void
   onReset: () => void
   onBack: () => void
 }) {
-  const { t, result, system, inventory, verify, settings, devMode, onReset, onBack } = props
-  // Dev mode: a pure system audit + an assembled JSON report to hand to a
-  // developer for an independent double-check of the applied result.
-  const findings = useMemo(() => (devMode && system ? auditSystem(system, inventory ?? undefined) : []), [devMode, system, inventory])
+  const {
+    t,
+    result,
+    system,
+    inventory,
+    verify,
+    settings,
+    devMode,
+    snapshotHistory,
+    snapshotPending,
+    snapshotError,
+    onLoadSnapshots,
+    onSaveSnapshot,
+    onDeleteSnapshot,
+    onReset,
+    onBack,
+  } = props
+  const health = useMemo(() => (system ? auditHealth(system, inventory ?? undefined) : null), [system, inventory])
+  // Dev mode: the same pure health findings plus an assembled JSON report to
+  // hand to a developer for an independent double-check of the applied result.
+  const findings = useMemo(() => health?.findings ?? [], [health])
   const report = useMemo(
     () => ({
       meta: { plugin: 'LintSense', version: '2.0.0', kind: 'apply-report' },
@@ -1700,8 +2486,9 @@ function Done(props: {
       apply: result,
       verify,
       audit: findings,
+      health: health?.metrics ?? null,
     }),
-    [settings, inventory, system, result, verify, findings],
+    [settings, inventory, system, result, verify, findings, health?.metrics],
   )
   const errorCount = findings.filter((f) => f.level === 'error').length
   const warnCount = findings.filter((f) => f.level === 'warn').length
@@ -1762,6 +2549,20 @@ function Done(props: {
           )}
         </div>
 
+        {health && <HealthPanel t={t} report={health} placement="done" />}
+        {system && (
+          <VersionsPanel
+            t={t}
+            locale={settings.locale}
+            history={snapshotHistory}
+            pending={snapshotPending}
+            error={snapshotError}
+            onLoad={onLoadSnapshots}
+            onSave={onSaveSnapshot}
+            onDelete={onDeleteSnapshot}
+          />
+        )}
+
         <div className="next-actions">
           <button className="link-row" onClick={() => post({ type: 'reveal', target: 'primitives' })}>
             <span>{t('revealVariables')}</span>
@@ -1821,7 +2622,10 @@ function Done(props: {
                     <div style={{ color: 'var(--warn)' }}>· {t('verifyUnbound', { n: verify.rebind.unboundMatchable })}</div>
                   )}
                   {findings.slice(0, 20).map((x, i) => (
-                    <div key={i} style={{ color: x.level === 'error' ? 'var(--danger)' : x.level === 'warn' ? 'var(--warn)' : 'var(--faint)' }}>
+                    <div
+                      key={i}
+                      style={{ color: x.level === 'error' ? 'var(--danger)' : x.level === 'warn' ? 'var(--warn)' : 'var(--faint)' }}
+                    >
                       · {x.message}
                     </div>
                   ))}

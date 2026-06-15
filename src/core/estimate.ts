@@ -3,7 +3,8 @@
 // the AI path may differ slightly, hence "estimate".
 
 import type { Inventory, KeyColors, MergeGroup } from '../shared/types'
-import { buildHeuristicSystem } from './heuristic'
+import { buildHeuristicSystem, withLocalMergeSuggestions } from './heuristic'
+import { replayMergeSuggestions } from './merge'
 import { DEFAULT_NAMING, type NamingPreset } from './naming'
 
 export interface Estimate {
@@ -21,7 +22,11 @@ export function estimateResult(
 ): Estimate {
   // Mirror the Instant-draft builder exactly (same key colors + naming preset) so
   // the "Will produce ≈ N" count matches what Generate actually emits.
-  const system = buildHeuristicSystem(inventory, accepted, keyColors, naming)
+  const base = withLocalMergeSuggestions(buildHeuristicSystem(inventory, accepted, keyColors, naming), inventory, accepted)
+  const selected = new Set(
+    (base.suggestedMerges ?? []).filter((suggestion) => suggestion.defaultSelected).map((suggestion) => suggestion.id),
+  )
+  const system = replayMergeSuggestions(base, selected).system
   return {
     primitives: system.colorPrimitives.length,
     semantic: semantic ? system.semanticColors.length : 0,

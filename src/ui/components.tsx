@@ -16,7 +16,16 @@ export function GearIcon({ size = 16 }: { size?: number }) {
 
 export function LayersIcon({ size = 56 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" strokeLinecap="round">
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinejoin="round"
+      strokeLinecap="round"
+    >
       <path d="M12 3 3 8l9 5 9-5-9-5z" />
       <path d="M3 13l9 5 9-5" />
       <path d="M3 18l9 5 9-5" opacity="0.55" />
@@ -34,7 +43,16 @@ export function SparkIcon({ size = 12 }: { size?: number }) {
 
 export function CopyIcon({ size = 14 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
       <rect x="9" y="9" width="11" height="11" rx="2" />
       <path d="M5 15V5a2 2 0 0 1 2-2h10" />
     </svg>
@@ -43,7 +61,16 @@ export function CopyIcon({ size = 14 }: { size?: number }) {
 
 export function CheckIcon({ size = 14 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
       <path d="M20 6 9 17l-5-5" />
     </svg>
   )
@@ -51,7 +78,16 @@ export function CheckIcon({ size = 14 }: { size?: number }) {
 
 export function RestartIcon({ size = 15 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
       <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
       <path d="M3 3v5h5" />
     </svg>
@@ -83,15 +119,7 @@ export interface Option<T extends string> {
   value: T
 }
 
-export function Segmented<T extends string>({
-  options,
-  value,
-  onChange,
-}: {
-  options: Option<T>[]
-  value: T
-  onChange: (v: T) => void
-}) {
+export function Segmented<T extends string>({ options, value, onChange }: { options: Option<T>[]; value: T; onChange: (v: T) => void }) {
   return (
     <div className="seg" role="tablist">
       {options.map((o) => (
@@ -123,15 +151,7 @@ export function Toggle({ checked, onChange, label }: { checked: boolean; onChang
   )
 }
 
-export function Select<T extends string>({
-  options,
-  value,
-  onChange,
-}: {
-  options: Option<T>[]
-  value: T
-  onChange: (v: T) => void
-}) {
+export function Select<T extends string>({ options, value, onChange }: { options: Option<T>[]; value: T; onChange: (v: T) => void }) {
   return (
     <select className="select" value={value} onChange={(e) => onChange(e.target.value as T)}>
       {options.map((o) => (
@@ -194,7 +214,13 @@ export function Stepper({
   const clamp = (v: number) => Math.min(max, Math.max(min, Math.round(v / step) * step))
   return (
     <div className="stepper">
-      <button type="button" className="step-btn" aria-label="Decrease" disabled={value <= min} onClick={() => onChange(clamp(value - step))}>
+      <button
+        type="button"
+        className="step-btn"
+        aria-label="Decrease"
+        disabled={value <= min}
+        onClick={() => onChange(clamp(value - step))}
+      >
         −
       </button>
       <input
@@ -206,7 +232,13 @@ export function Stepper({
           if (!Number.isNaN(n)) onChange(clamp(n))
         }}
       />
-      <button type="button" className="step-btn" aria-label="Increase" disabled={value >= max} onClick={() => onChange(clamp(value + step))}>
+      <button
+        type="button"
+        className="step-btn"
+        aria-label="Increase"
+        disabled={value >= max}
+        onClick={() => onChange(clamp(value + step))}
+      >
         +
       </button>
     </div>
@@ -373,7 +405,10 @@ export function ContrastBadge({ ratio, large = false, title }: { ratio: number; 
   const threshold = large ? 3 : 4.5
   const pass = ratio >= threshold
   return (
-    <span className={`contrast ${pass ? 'pass' : 'fail'}`} title={title ?? `Contrast ${ratio.toFixed(2)}:1 (AA ${large ? 'large' : 'text'} needs ${threshold}:1)`}>
+    <span
+      className={`contrast ${pass ? 'pass' : 'fail'}`}
+      title={title ?? `Contrast ${ratio.toFixed(2)}:1 (AA ${large ? 'large' : 'text'} needs ${threshold}:1)`}
+    >
       {pass ? 'AA' : '!'} {ratio.toFixed(1)}
     </span>
   )

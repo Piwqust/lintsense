@@ -2,11 +2,12 @@
 // Routes messages from the UI to the extraction / apply modules and persists
 // settings via figma.clientStorage.
 
-import { applySystem, previewLayers } from './sandbox/apply'
+import { applySystem, previewLayers, previewMergeImpact } from './sandbox/apply'
+import { deleteSnapshot, loadSnapshots, saveSnapshot } from './core/snapshot'
 import { extractInventory } from './sandbox/extract'
 import { buildVerifySnapshot } from './sandbox/report'
 import type { PluginToUI, UIToPlugin } from './shared/messages'
-import type { PluginSettings } from './shared/types'
+import { sanitizePersistedSettings } from './shared/types'
 
 const SETTINGS_KEY = 'lintsense.settings'
 const MIN_W = 360
@@ -30,9 +31,7 @@ figma.ui.onmessage = async (message: UIToPlugin) => {
   try {
     switch (message.type) {
       case 'scan': {
-        const inventory = await extractInventory(message.scope ?? 'page', (done, total) =>
-          post({ type: 'scan-progress', done, total }),
-        )
+        const inventory = await extractInventory(message.scope ?? 'page', (done, total) => post({ type: 'scan-progress', done, total }))
         post({ type: 'inventory', inventory })
         break
       }
@@ -55,14 +54,41 @@ figma.ui.onmessage = async (message: UIToPlugin) => {
         post({ type: 'preview-result', result, nonce: message.nonce })
         break
       }
-      case 'load-settings': {
-        const settings = (await figma.clientStorage.getAsync(SETTINGS_KEY)) as PluginSettings | undefined
-        post({ type: 'settings', settings: settings ?? null })
+      case 'preview-merge-impact': {
+        const result = await previewMergeImpact(message.before, message.after, message.options)
+        post({ type: 'merge-impact-result', suggestionId: message.suggestionId, result, nonce: message.nonce })
         break
       }
-      case 'save-settings':
-        await figma.clientStorage.setAsync(SETTINGS_KEY, message.settings)
+      case 'load-settings': {
+        const stored = await figma.clientStorage.getAsync(SETTINGS_KEY)
+        const settings = sanitizePersistedSettings(stored)
+        if (stored !== undefined) await figma.clientStorage.setAsync(SETTINGS_KEY, settings ?? {})
+        post({ type: 'settings', settings })
         break
+      }
+      case 'save-settings': {
+        const settings = sanitizePersistedSettings(message.settings)
+        await figma.clientStorage.setAsync(SETTINGS_KEY, settings ?? {})
+        break
+      }
+      case 'load-snapshots': {
+        const result = await loadSnapshots(figma.clientStorage)
+        if (result.ok) post({ type: 'snapshots-result', operation: 'load', history: result.history })
+        else post({ type: 'snapshots-error', operation: 'load', code: result.code })
+        break
+      }
+      case 'save-snapshot': {
+        const result = await saveSnapshot(figma.clientStorage, message.system)
+        if (result.ok) post({ type: 'snapshots-result', operation: 'save', history: result.history })
+        else post({ type: 'snapshots-error', operation: 'save', code: result.code })
+        break
+      }
+      case 'delete-snapshot': {
+        const result = await deleteSnapshot(figma.clientStorage, message.id)
+        if (result.ok) post({ type: 'snapshots-result', operation: 'delete', history: result.history })
+        else post({ type: 'snapshots-error', operation: 'delete', code: result.code })
+        break
+      }
       case 'get-selection-count':
         postSelectionCount()
         break

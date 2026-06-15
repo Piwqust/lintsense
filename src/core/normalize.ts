@@ -81,13 +81,7 @@ function semanticValue(system: DesignSystem, name: string): string | undefined {
 }
 
 function backgroundForContrast(system: DesignSystem): string {
-  const preferred = [
-    'background/canvas',
-    'background/default',
-    'surface/default',
-    'background/subtle',
-    'surface/raised',
-  ]
+  const preferred = ['background/canvas', 'background/default', 'surface/default', 'background/subtle', 'surface/raised']
   for (const name of preferred) {
     const value = semanticValue(system, name)
     if (value) return stripAlpha(value)
@@ -105,11 +99,7 @@ function backgroundForContrast(system: DesignSystem): string {
   return lightest ? stripAlpha(lightest.value) : '#ffffff'
 }
 
-function chooseAccessiblePrimitive(
-  current: ColorPrimitive,
-  prims: ColorPrimitive[],
-  background: string,
-): ColorPrimitive | undefined {
+function chooseAccessiblePrimitive(current: ColorPrimitive, prims: ColorPrimitive[], background: string): ColorPrimitive | undefined {
   const sameFamily = primitiveFamily(current.name)
   const currentValue = stripAlpha(current.value)
 

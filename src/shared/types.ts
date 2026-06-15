@@ -13,8 +13,8 @@ export interface KeyColors {
   text?: string
 }
 
-/** Persisted plugin settings (stored via figma.clientStorage). */
-export interface PluginSettings {
+/** @deprecated Legacy migration input only. Never persist, return to the UI, or log. */
+export interface LegacyPluginSettings {
   /** Color-step naming scale: Tailwind 50–950, numeric 100–900, or radix-like 1–12. */
   scale: 'tailwind' | 'numeric' | 'radix'
   /** Family word used for the neutral/gray ramp. */
@@ -28,47 +28,15 @@ export interface PluginSettings {
    *  collection. */
   themeMode: 'single' | 'light-dark'
   customRules: string
-  provider:
-    | 'copy-paste'
-    | 'anthropic'
-    | 'openai'
-    | 'cerebras'
-    | 'gemini'
-    | 'groq'
-    | 'grok'
-    | 'deepseek'
-    | 'openrouter'
-    | 'local'
+  provider: 'copy-paste' | 'anthropic' | 'openai' | 'cerebras' | 'gemini' | 'groq' | 'grok' | 'deepseek' | 'openrouter' | 'local'
   /** Legacy single key field — kept for backward-compat read; new code reads from
    *  `apiKeys[provider]` first and falls back here when empty. */
   apiKey: string
   /** Per-provider API keys (bring-your-own-key, never logged). Keyed by the
    *  provider value above (sans `'copy-paste'`). */
-  apiKeys?: Partial<Record<
-    | 'anthropic'
-    | 'openai'
-    | 'cerebras'
-    | 'gemini'
-    | 'groq'
-    | 'grok'
-    | 'deepseek'
-    | 'openrouter'
-    | 'local',
-    string
-  >>
+  apiKeys?: Partial<Record<'anthropic' | 'openai' | 'cerebras' | 'gemini' | 'groq' | 'grok' | 'deepseek' | 'openrouter' | 'local', string>>
   /** Per-provider model selection — same keying as `apiKeys`. */
-  models?: Partial<Record<
-    | 'anthropic'
-    | 'openai'
-    | 'cerebras'
-    | 'gemini'
-    | 'groq'
-    | 'grok'
-    | 'deepseek'
-    | 'openrouter'
-    | 'local',
-    string
-  >>
+  models?: Partial<Record<'anthropic' | 'openai' | 'cerebras' | 'gemini' | 'groq' | 'grok' | 'deepseek' | 'openrouter' | 'local', string>>
   /** Legacy single model field — read fallback for `models[provider]`. */
   model: string
   /** Base URL for the local / OpenAI-compatible backend (Ollama, LM Studio, …). */
@@ -86,10 +54,99 @@ export interface PluginSettings {
   lastType: number
 }
 
+export type Provider = 'copy-paste' | 'anthropic' | 'openai' | 'cerebras' | 'gemini' | 'groq' | 'grok' | 'deepseek' | 'openrouter' | 'local'
+
+export type LiveProvider = Exclude<Provider, 'copy-paste'>
+
+const PROVIDERS: readonly Provider[] = [
+  'copy-paste',
+  'anthropic',
+  'openai',
+  'cerebras',
+  'gemini',
+  'groq',
+  'grok',
+  'deepseek',
+  'openrouter',
+  'local',
+]
+
+/** Persisted plugin settings. Credentials are intentionally not part of this contract. */
+export interface PluginSettings {
+  scale: 'tailwind' | 'numeric' | 'radix'
+  neutralFamily: 'neutral' | 'gray' | 'slate' | 'zinc' | 'stone'
+  mergeDeltaE: number
+  semantic: boolean
+  hidePrimitives: boolean
+  rebindLayers: boolean
+  createStyles: boolean
+  themeMode: 'single' | 'light-dark'
+  customRules: string
+  provider: Provider
+  models: Partial<Record<LiveProvider, string>>
+  baseUrl: string
+  temp: string
+  devMode: boolean
+  locale: 'en' | 'ru'
+  lastColors: number
+  lastType: number
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function isProvider(value: unknown): value is Provider {
+  return typeof value === 'string' && PROVIDERS.includes(value as Provider)
+}
+
+const SETTING_KEYS = [
+  'scale',
+  'neutralFamily',
+  'mergeDeltaE',
+  'semantic',
+  'hidePrimitives',
+  'rebindLayers',
+  'createStyles',
+  'themeMode',
+  'customRules',
+  'baseUrl',
+  'temp',
+  'devMode',
+  'locale',
+  'lastColors',
+  'lastType',
+] as const
+
+/**
+ * Selects only canonical non-secret settings and migrates the legacy active
+ * `model` field. Legacy credential and relay fields are never returned.
+ */
+export function sanitizePersistedSettings(value: unknown): Partial<PluginSettings> | null {
+  if (!isRecord(value)) return null
+  const clean: Partial<PluginSettings> = {}
+  for (const key of SETTING_KEYS) {
+    if (value[key] !== undefined) Object.assign(clean, { [key]: value[key] })
+  }
+  if (isProvider(value.provider)) clean.provider = value.provider
+
+  const models: Partial<Record<LiveProvider, string>> = {}
+  if (isRecord(value.models)) {
+    for (const provider of PROVIDERS) {
+      if (provider === 'copy-paste') continue
+      const model = value.models[provider]
+      if (typeof model === 'string') models[provider] = model
+    }
+  }
+  if (clean.provider && clean.provider !== 'copy-paste' && typeof value.model === 'string' && models[clean.provider] === undefined) {
+    models[clean.provider] = value.model
+  }
+  clean.models = models
+  return clean
+}
+
 /** Figma line-height: a pixel/percent value, or AUTO. */
-export type LineHeight =
-  | { readonly unit: 'PIXELS' | 'PERCENT'; readonly value: number }
-  | { readonly unit: 'AUTO' }
+export type LineHeight = { readonly unit: 'PIXELS' | 'PERCENT'; readonly value: number } | { readonly unit: 'AUTO' }
 
 /** Figma letter-spacing: always a pixel/percent value. */
 export interface LetterSpacing {
@@ -152,6 +209,23 @@ export interface MergeGroup {
   members: string[] // RawColor/RawTextToken ids
   reason: string
   metric?: number // e.g. max ΔE within the group
+}
+
+/** Analysis-only color family. It never participates in destructive clustering. */
+export interface ColorFamilyCluster {
+  family: string
+  opacityBucket: number
+  members: { id: string; lightness: number }[]
+}
+
+/** Analysis-only typography family grouped on a single weight/style axis. */
+export interface TypeWeightCluster {
+  fontFamily: string
+  fontStyle: string
+  italic: boolean
+  textCase: string
+  textDecoration: string
+  members: { id: string; fontSize: number }[]
 }
 
 // ---------------------------------------------------------------------------
@@ -243,8 +317,82 @@ export interface MergeSuggestion {
   from: string[] // names to fold away
   into: string // survivor name to keep
   rationale: string // one-sentence analysis/conclusion
-  tier: 'recommended' | 'optional' // recommended => default ON
+  tier: 'recommended' | 'optional'
+  /** Safe local typography consolidations and exact redundant roles may start selected. */
+  defaultSelected?: boolean
 }
+
+export type MergeConflictCode =
+  | 'dest-missing'
+  | 'source-missing'
+  | 'font-mismatch'
+  | 'mode-mismatch'
+  | 'opacity-mismatch'
+  | 'alias-cycle'
+  | 'duplicate-after-merge'
+
+export interface MergeConflict {
+  code: MergeConflictCode
+  message: string
+  item?: string
+}
+
+export interface MergeTokenCounts {
+  colorPrimitives: number
+  semanticColors: number
+  textTokens: number
+  fontFamilies: number
+  fontWeights: number
+  fontSizes: number
+  lineHeights: number
+  letterSpacings: number
+}
+
+export interface MergeAliasChange {
+  role: string
+  mode: 'light' | 'dark'
+  from: string
+  to: string
+}
+
+export interface MergeAxisRemoval {
+  axis: 'fontFamilies' | 'fontWeights' | 'fontSizes' | 'lineHeights' | 'letterSpacings'
+  key: string
+}
+
+/** Pure structural impact for one suggestion. */
+export interface MergeDryRun {
+  suggestionId: string
+  wouldFold: string[]
+  sourceIdsMoved: string[]
+  aliasesRepointed: MergeAliasChange[]
+  removedAxisKeys: MergeAxisRemoval[]
+  before: MergeTokenCounts
+  after: MergeTokenCounts
+  conflicts: MergeConflict[]
+  canApply: boolean
+}
+
+export interface MergeJournalEntry {
+  suggestionId: string
+  beforeFingerprint: string
+  afterFingerprint: string
+  removedValues: { kind: MergeKind; name: string; value: unknown }[]
+  survivorState: { before: unknown; after: unknown }
+  aliasChanges: MergeAliasChange[]
+  removedAxes: MergeAxisRemoval[]
+  /** Exact immutable snapshot used only by stale-safe single-entry revert. */
+  beforeSystem: DesignSystem
+}
+
+export interface MergeReplay {
+  system: DesignSystem
+  journal: MergeJournalEntry[]
+  appliedSuggestionIds: string[]
+  dryRuns: Record<string, MergeDryRun>
+}
+
+export type MergeRevertResult = { ok: true; system: DesignSystem } | { ok: false; reason: 'stale-journal'; system: DesignSystem }
 
 export interface DesignSystem {
   colorPrimitives: ColorPrimitive[]
@@ -260,6 +408,74 @@ export interface DesignSystem {
   /** Ordered mode names for the Semantic collection, e.g. ['Light','Dark'].
    *  Absent/length-1 ⇒ single-mode (the v1 behavior). */
   modes?: string[]
+}
+
+// ---------------------------------------------------------------------------
+// Local snapshots and deterministic change log
+// ---------------------------------------------------------------------------
+
+export type SnapshotDomain =
+  | 'colorPrimitive'
+  | 'semanticColor'
+  | 'fontFamily'
+  | 'fontWeight'
+  | 'fontSize'
+  | 'lineHeight'
+  | 'letterSpacing'
+  | 'textToken'
+
+export interface DesignSystemSnapshot {
+  schemaVersion: 1
+  id: string
+  createdAt: string
+  system: DesignSystem
+}
+
+export type SnapshotWarningCode = 'corrupt-root' | 'skipped-entries'
+export type SnapshotStorageErrorCode = 'read-failed' | 'save-failed' | 'delete-failed'
+export type SnapshotOperation = 'load' | 'save' | 'delete'
+
+export interface SnapshotHistory {
+  /** Newest first for direct rendering and previous-version lookup. */
+  snapshots: DesignSystemSnapshot[]
+  skipped: number
+  warning?: SnapshotWarningCode
+}
+
+export interface SnapshotChangeRef {
+  domain: SnapshotDomain
+  name: string
+}
+
+export interface SnapshotRenameChange {
+  domain: 'colorPrimitive' | 'textToken'
+  beforeName: string
+  afterName: string
+}
+
+export interface SnapshotValueChange {
+  domain: Exclude<SnapshotDomain, 'semanticColor'>
+  beforeName: string
+  afterName: string
+  before: string
+  after: string
+}
+
+export interface SnapshotAliasChange {
+  domain: 'semanticColor'
+  name: string
+  lightBefore: string
+  lightAfter: string
+  darkBefore: string
+  darkAfter: string
+}
+
+export interface SnapshotDiff {
+  added: SnapshotChangeRef[]
+  removed: SnapshotChangeRef[]
+  renamed: SnapshotRenameChange[]
+  valueChanged: SnapshotValueChange[]
+  aliasChanged: SnapshotAliasChange[]
 }
 
 // ---------------------------------------------------------------------------
@@ -287,6 +503,14 @@ export interface PreviewResult {
   rebindColors: number // fill/stroke paints that would bind to a variable
   rebindText: number // text segments that would take a text style
   styles: number // distinct paint styles that would be bound to a variable
+}
+
+/** Read-only comparison of the exact document-binding plan before and after
+ *  one merge suggestion. `changed` counts bindings whose future target differs. */
+export interface MergeDocumentImpact {
+  before: PreviewResult
+  after: PreviewResult
+  changed: PreviewResult
 }
 
 export interface ApplyResult {
@@ -333,4 +557,40 @@ export interface AuditFinding {
   level: 'error' | 'warn' | 'info'
   code: string
   message: string
+}
+
+export interface HealthRatio {
+  covered: number
+  total: number
+  pct: number | null
+}
+
+export interface NamingConsistencyMetric {
+  valid: number
+  total: number
+  pct: number | null
+}
+
+export interface HealthDriftMetrics {
+  unaliasedPrimitives: number
+  orphanSemanticRoles: number
+  unusedFontFamilies: number
+  unusedFontWeights: number
+  unusedFontSizes: number
+  unusedLineHeights: number
+  unusedLetterSpacings: number
+  aliasChains: number
+}
+
+export interface HealthMetrics {
+  colorCoverage: HealthRatio
+  typeCoverage: HealthRatio
+  namingConsistency: NamingConsistencyMetric
+  contrastFailureCount: number
+  drift: HealthDriftMetrics
+}
+
+export interface HealthReport {
+  metrics: HealthMetrics
+  findings: AuditFinding[]
 }

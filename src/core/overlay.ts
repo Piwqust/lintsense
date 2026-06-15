@@ -32,7 +32,7 @@ export function applyAliases(s: DesignSystem, o: AliasOverrides): DesignSystem {
  *  otherwise a renamed primitive leaves `darkAlias` dangling and the Dark mode
  *  silently falls back to the Light color at apply time. */
 export function applyRenames(s: DesignSystem, r: RenameMaps): DesignSystem {
-  const pm = (n: string | undefined) => (n === undefined ? undefined : r.prim[n] ?? n)
+  const pm = (n: string | undefined) => (n === undefined ? undefined : (r.prim[n] ?? n))
   return {
     ...s,
     colorPrimitives: s.colorPrimitives.map((p) => ({ ...p, name: pm(p.name)! })),

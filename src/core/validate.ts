@@ -48,8 +48,20 @@ function checkScope(scope: IssueScope, names: string[], out: NameIssue[]): void 
 /** All naming problems in a system, across the three editable scopes. */
 export function validateSystem(system: DesignSystem): NameIssue[] {
   const issues: NameIssue[] = []
-  checkScope('primitive', system.colorPrimitives.map((p) => p.name), issues)
-  checkScope('semantic', system.semanticColors.map((s) => s.name), issues)
-  checkScope('text', system.textTokens.map((t) => t.name), issues)
+  checkScope(
+    'primitive',
+    system.colorPrimitives.map((p) => p.name),
+    issues,
+  )
+  checkScope(
+    'semantic',
+    system.semanticColors.map((s) => s.name),
+    issues,
+  )
+  checkScope(
+    'text',
+    system.textTokens.map((t) => t.name),
+    issues,
+  )
   return issues
 }

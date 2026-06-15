@@ -9,7 +9,13 @@ import { validateTokenName } from './validate'
 // variable names, so they must be lowercase-alphanumeric with hyphens only.
 const KEY_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
-export function buildPrompt(inventory: Inventory, groups: MergeGroup[], keyColors?: KeyColors, customRules?: string, naming: NamingPreset = DEFAULT_NAMING): string {
+export function buildPrompt(
+  inventory: Inventory,
+  groups: MergeGroup[],
+  keyColors?: KeyColors,
+  customRules?: string,
+  naming: NamingPreset = DEFAULT_NAMING,
+): string {
   // Compact, columnar inventory: declaring columns once and using one row per
   // item (instead of repeating JSON keys per object) cuts input tokens ~30-60%
   // on these uniform arrays. We also drop fields the model doesn't need:
@@ -18,7 +24,13 @@ export function buildPrompt(inventory: Inventory, groups: MergeGroup[], keyColor
   // context = the component/frame a token lives in — the key signal for naming
   // by PURPOSE (an "Input" text is body, not a heading). Kept as the last,
   // free-text column so embedded spaces don't break the others.
-  const ctx = (c?: string[]) => (c && c.length ? ` | ${c.slice(0, 2).map((x) => x.slice(0, 24)).join(' / ')}` : '')
+  const ctx = (c?: string[]) =>
+    c && c.length
+      ? ` | ${c
+          .slice(0, 2)
+          .map((x) => x.slice(0, 24))
+          .join(' / ')}`
+      : ''
   // opacityPct is included EXPLICITLY: the model must see which colors are
   // transparent (and at what %), or it can't emit the 8-digit/-a{pct} variants and
   // silently drops transparency. Two rows with the same hex but different
@@ -58,7 +70,7 @@ export function buildPrompt(inventory: Inventory, groups: MergeGroup[], keyColor
   return `You are a design-systems expert. Turn this page inventory into a clean two-tier design system. Output ONLY minified JSON — no markdown fences, no comments, no trailing commas.
 
 STRUCTURE (two collections)
-- colorPrimitives: tier-1 raw colors. Name = family + step. Chromatic family in {red,orange,amber,yellow,green,teal,blue,indigo,violet,pink}; name the neutral/gray ramp "${nf}" (use exactly one neutral family name across the whole ramp). Use ${scaleDesc}. Lighter shades take lower steps and darker shades higher; the main brand/action shade sits near the middle (~${ex.mid}). Consolidate near-duplicates; list every source id in fromIds. Every name MUST be UNIQUE: if two distinct shades would land on the same step, move one to a neighbouring step (e.g. blue/400 and blue/500) — never output the same family/step twice. OPACITY (use the opacityPct column): a row with opacityPct < 100 is a TRANSPARENT color — give it an 8-digit #rrggbbaa value whose alpha byte encodes that percent (60→99, 40→66, 80→cc) and a "-a{pct}" suffix on the step (e.g. neutral/1000-a60, a SIBLING of neutral/1000, never nested under it). Two rows with the same hex but different opacityPct are DIFFERENT colors — emit BOTH as separate primitives and NEVER merge across opacity. Only opacityPct 100 stays a 6-digit value.
+- colorPrimitives: tier-1 raw colors. Name = family + step. Chromatic family in {red,orange,amber,yellow,green,teal,blue,indigo,violet,pink}; name the neutral/gray ramp "${nf}" (use exactly one neutral family name across the whole ramp). Use ${scaleDesc}. Lighter shades take lower steps and darker shades higher; the main brand/action shade sits near the middle (~${ex.mid}). Preserve every distinct hex+opacity value in the immutable base. Consolidate only exact duplicate rows with identical hex and opacity; list their source ids together in fromIds. Put near-color consolidation only in suggestedMerges. Every name MUST be UNIQUE: if two distinct shades would land on the same step, move one to a neighbouring step (e.g. blue/400 and blue/500) — never output the same family/step twice. OPACITY (use the opacityPct column): a row with opacityPct < 100 is a TRANSPARENT color — give it an 8-digit #rrggbbaa value whose alpha byte encodes that percent (60→99, 40→66, 80→cc) and a "-a{pct}" suffix on the step (e.g. neutral/1000-a60, a SIBLING of neutral/1000, never nested under it). Two rows with the same hex but different opacityPct are DIFFERENT colors — emit BOTH as separate primitives and NEVER merge across opacity. Only opacityPct 100 stays a 6-digit value.
 - semanticColors: tier-2 aliases pointing at a primitive by name. Name by ROLE: background/{canvas,subtle,inverse}, surface/{default,raised}, text/{default,muted,on-brand,on-inverse}, border/{default,subtle}, brand/{primary,...}, feedback/{success,warning,danger,info}, icon/{default,muted}. Give EVERY colorPrimitive at least one semantic alias so the published layer is complete — when a color has no standard role, use a descriptive group (accent/*, decorative/*, palette/*).
 
 - Never append numeric collision suffixes like "-2" to color primitives. If a step is already occupied, move to the nearest unused Tailwind step in that family.
@@ -72,7 +84,7 @@ TYPOGRAPHY (axes are primitives, never baked into names)
 
 RULES
 - Use the CONTEXT column (the component / layer / frame a token lives in) to name by PURPOSE, not by value or size. Text: Input/Field/TextArea/Search/Select → body (NOT a heading just because it is large); Button/Tab/Chip/Nav → label; Title/Header/Headline/H2/H3 → heading or title; H1/Hero → display; Caption/Hint/Helper/Footnote/Overline → caption. Color: Button/CTA/Primary/Action → brand; Border/Stroke/Divider → border; Background/Canvas/Overlay → background; Surface/Card/Sheet/Modal → surface; Success/Positive → feedback/success; Error/Danger/Destructive → feedback/danger; Warning/Caution → feedback/warning; Info/Notice → feedback/info; Link → text/link; Disabled/Muted → text/muted; Icon → icon.
-- CONSOLIDATE typography aggressively — aim for a TIGHT set (most systems need ~6–12 text styles total). A text style is family + weight + size ONLY: never emit two styles that differ only in line-height or letter-spacing (pick the most common). Snap near sizes onto a small even scale (e.g. 12,14,16,18,20,24,30,36,48) — do not create a style for every 1–2px difference. Never merge across family, weight, or italic (those are genuinely distinct). Use MERGES as starting candidates.
+- Preserve every distinct typography value in the immutable base. Consolidate only exact duplicate rows whose family, weight/style, size, italic, case, decoration, line-height, and letter-spacing are identical. Put near-size consolidation only in suggestedMerges. Recommend compatible 1-2px variants that share role, family, weight/style, italic, case, and decoration; large leading/tracking differences stay separate. Never merge across family, weight, italic, case, or decoration. Use MERGES only as advisory suggestion candidates.
 - Never put a font-family name in a token NAME. If two families would produce the same token name (same role/size/weight), append a number to the second ("body/md", then "body/md-2").
 - When the context and the raw value disagree, prefer the context.${rulesLine}
 
@@ -80,12 +92,12 @@ THEMING (output ONE set of values — the plugin auto-derives a Dark theme from 
 - Dark mode is generated by INVERTING the lightness of NEUTRAL semantic roles, so: name the whole neutral ramp across its full light→dark range; give neutrals clear roles (background/*, surface/*, text/*, border/*); and keep brand, accent and feedback colors as real chromatic hues — never fold a brand or status color into the neutral ramp, or it would invert along with the surfaces.
 
 MERGE ANALYSIS (advisory — list in "suggestedMerges"; do NOT bake these into the system above)
-Be THOROUGH: scan every color and every text style and propose every reasonable consolidation. When unsure, still list it as "optional" — the user curates each one, so surfacing more is better than missing one. Each entry: {kind, from:[names], into:name, rationale, tier}.
+Scan every color and text style and propose only structurally safe consolidations. Every entry needs a non-empty rationale and a stable tier. Use "recommended" for exact redundant semantic roles and compatible same-role typography within 1-2px; other distinct-value merges remain "optional". Each entry: {kind, from:[names], into:name, rationale, tier}.
 - kind "color": two+ colorPrimitive NAMES that play the same role/accent despite a small value difference (e.g. two near blues both used as the primary action; a 90%-black ≈ pure black). into = the primitive to keep.
 - kind "size": two+ textToken NAMES that share the SAME font family AND the SAME weight and serve the same role at nearby sizes (e.g. body at 14px, 15px and 16px → one). into = the token to keep. A size merge MUST NEVER change a font — only group tokens whose family and weight are identical.
-- kind "role": two+ semanticColor NAMES that are redundant (e.g. border/subtle ≈ border/default). into = the role to keep.
-- rationale: one short sentence saying WHY. tier: "recommended" when confident it improves the system, otherwise "optional".
-- Reference ONLY names you defined above. NEVER propose merging across font family, weight, or italic — those are distinct styles, not duplicates.${brandLine}
+- kind "role": two+ semanticColor NAMES that are redundant (e.g. surface/raised and surface/elevated). Recommend only roles whose Light and Dark targets are identical. into = the role to keep.
+- rationale: one short, non-empty sentence saying WHY. tier: "recommended" for exact redundant roles or safe 1-2px same-role typography, otherwise "optional".
+- Reference ONLY names you defined above. NEVER propose merging across opacity, font family, weight, italic, text case, or decoration — those are distinct styles, not duplicates.${brandLine}
 
 INVENTORY
 COLORS (columns: id hex opacityPct fillCount strokeCount textCount | context)
@@ -98,7 +110,7 @@ MERGES (suggested; columns: id kind memberIds)
 ${merges}
 
 Return JSON exactly like (minified, one line — note the family/step names follow the scale + neutral family above):
-{"colorPrimitives":[{"name":"blue/${ex.mid}","value":"#2d6cdf","fromIds":["c7","c8"]},{"name":"${nf}/${ex.dark}","value":"#1f2937","fromIds":["c1"]}],"semanticColors":[{"name":"brand/primary","alias":"blue/${ex.mid}"},{"name":"text/default","alias":"${nf}/${ex.dark}"}],"fontFamilies":[{"key":"inter","value":"Inter"}],"fontWeights":[{"key":"semibold","value":"Semibold"}],"fontSizes":[{"key":"md","value":16}],"textTokens":[{"name":"body/md","fromIds":["t3"],"familyKey":"inter","weightKey":"semibold","sizeKey":"md"}],"suggestedMerges":[{"kind":"size","from":["body/sm"],"into":"body/md","rationale":"14px and 16px body text serve the same role.","tier":"recommended"},{"kind":"color","from":["blue/${ex.alt}"],"into":"blue/${ex.mid}","rationale":"Both are used for the primary action.","tier":"optional"}]}`
+{"colorPrimitives":[{"name":"blue/${ex.mid}","value":"#2d6cdf","fromIds":["c7","c8"]},{"name":"${nf}/${ex.dark}","value":"#1f2937","fromIds":["c1"]}],"semanticColors":[{"name":"brand/primary","alias":"blue/${ex.mid}"},{"name":"text/default","alias":"${nf}/${ex.dark}"}],"fontFamilies":[{"key":"inter","value":"Inter"}],"fontWeights":[{"key":"semibold","value":"Semibold"}],"fontSizes":[{"key":"md","value":16}],"textTokens":[{"name":"body/md","fromIds":["t3"],"familyKey":"inter","weightKey":"semibold","sizeKey":"md"}],"suggestedMerges":[{"kind":"size","from":["body/sm"],"into":"body/md","rationale":"14px and 16px body text serve the same role.","tier":"optional"},{"kind":"color","from":["blue/${ex.alt}"],"into":"blue/${ex.mid}","rationale":"Both are used for the primary action.","tier":"optional"}]}`
 }
 
 export type ParseResult = { ok: true; system: DesignSystem } | { ok: false; errors: string[] }
@@ -177,7 +189,8 @@ function validate(data: unknown): ParseResult {
   // Axis keys must be DTCG-path safe (they're interpolated into token references).
   const checkKeys = (rows: Record<string, unknown>[], field: string) =>
     rows.forEach((r, i) => {
-      if (typeof r.key !== 'string' || !KEY_RE.test(r.key)) errors.push(`${field}[${i}].key "${r.key}" must be lowercase alphanumeric/hyphen.`)
+      if (typeof r.key !== 'string' || !KEY_RE.test(r.key))
+        errors.push(`${field}[${i}].key "${r.key}" must be lowercase alphanumeric/hyphen.`)
     })
   checkKeys(fontFamilies, 'fontFamilies')
   checkKeys(fontWeights, 'fontWeights')
@@ -278,9 +291,7 @@ function parseSuggestions(raw: unknown, system: DesignSystem): MergeSuggestion[]
     if (kind !== 'color' && kind !== 'size' && kind !== 'role') continue
     const pool = pools[kind]
     const into = String(entry.into ?? '')
-    const from = (Array.isArray(entry.from) ? (entry.from as unknown[]).map(String) : []).filter(
-      (n) => n !== into && pool.has(n),
-    )
+    const from = (Array.isArray(entry.from) ? (entry.from as unknown[]).map(String) : []).filter((n) => n !== into && pool.has(n))
     if (!pool.has(into) || !from.length) continue // unresolved survivor or no valid members
     // Font-safety lock: a size merge may only group tokens of the identical
     // family + weight + case + decoration — never silently change a font or fold
@@ -301,13 +312,24 @@ function parseSuggestions(raw: unknown, system: DesignSystem): MergeSuggestion[]
       }
       if (!from.every(sameStyle)) continue
     }
+    const exactRedundantRole =
+      kind === 'role' &&
+      from.every((name) => {
+        const source = system.semanticColors.find((role) => role.name === name)!
+        const destination = system.semanticColors.find((role) => role.name === into)!
+        return source.alias === destination.alias && (source.darkAlias ?? source.alias) === (destination.darkAlias ?? destination.alias)
+      })
     out.push({
       id: `s${out.length}`,
       kind,
       from,
       into,
-      rationale: typeof entry.rationale === 'string' ? entry.rationale : '',
-      tier: entry.tier === 'recommended' ? 'recommended' : 'optional',
+      rationale:
+        typeof entry.rationale === 'string' && entry.rationale.trim()
+          ? entry.rationale.trim()
+          : `Consolidate ${from.join(', ')} into ${into}.`,
+      tier: exactRedundantRole && entry.tier === 'recommended' ? 'recommended' : 'optional',
+      defaultSelected: exactRedundantRole && entry.tier === 'recommended',
     })
   }
   return out

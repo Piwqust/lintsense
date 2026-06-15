@@ -19,6 +19,7 @@ import type {
   SemanticColor,
   TextToken,
 } from '../shared/types'
+import { groupSimilarTypography } from './cluster'
 import { deltaE2000, hexToOklch } from './color'
 import { DEFAULT_NAMING, scaleLadder, scaleStep, type NamingPreset } from './naming'
 import { normalizeSystem } from './normalize'
@@ -193,20 +194,53 @@ export function suggestKeyColors(inventory: Inventory): { brand?: string; backgr
   // buildHeuristicSystem uses the same preference, so Review's pre-fill agrees.
   const vivid = inventory.colors.filter((c) => hexToOklch(c.hex).c >= BRAND_MIN_CHROMA)
   const brand = topBy(vivid, colorTotal)
-  const background = topBy(neutrals.filter((c) => lum(c) > 0.9), (c) => c.usage.fill)
-  const text = topBy(neutrals.filter((c) => lum(c) < 0.4), (c) => c.usage.text)
+  const background = topBy(
+    neutrals.filter((c) => lum(c) > 0.9),
+    (c) => c.usage.fill,
+  )
+  const text = topBy(
+    neutrals.filter((c) => lum(c) < 0.4),
+    (c) => c.usage.text,
+  )
   return { brand: brand?.id, background: background?.id, text: text?.id }
 }
 
-export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: MergeGroup[], keyColors?: KeyColors, naming: NamingPreset = DEFAULT_NAMING): DesignSystem {
+export function buildHeuristicSystem(
+  inventory: Inventory,
+  acceptedGroups: MergeGroup[],
+  keyColors?: KeyColors,
+  naming: NamingPreset = DEFAULT_NAMING,
+): DesignSystem {
   const colorById = new Map(inventory.colors.map((c) => [c.id, c]))
+  const typeById = new Map(inventory.type.map((t) => [t.id, t]))
+  const exactGroups = acceptedGroups.filter((group) => {
+    if (group.members.length < 2) return false
+    if (group.kind === 'color') {
+      const items = group.members.map((id) => colorById.get(id))
+      const first = items[0]
+      return !!first && items.every((item) => item?.hex.toLowerCase() === first.hex.toLowerCase() && item.opacity === first.opacity)
+    }
+    const items = group.members.map((id) => typeById.get(id))
+    const first = items[0]
+    return (
+      !!first &&
+      items.every(
+        (item) =>
+          item?.fontFamily === first.fontFamily &&
+          item.fontStyle === first.fontStyle &&
+          item.fontSize === first.fontSize &&
+          JSON.stringify(item.lineHeight) === JSON.stringify(first.lineHeight) &&
+          JSON.stringify(item.letterSpacing) === JSON.stringify(first.letterSpacing) &&
+          item.textCase === first.textCase &&
+          item.textDecoration === first.textDecoration,
+      )
+    )
+  })
 
   // 1. fold accepted color merges into representatives
   const colorRep = new Map<string, string>()
-  for (const g of acceptedGroups.filter((x) => x.kind === 'color')) {
-    const rep = g.members.reduce((best, id) =>
-      colorTotal(colorById.get(id)!) > colorTotal(colorById.get(best)!) ? id : best,
-    )
+  for (const g of exactGroups.filter((x) => x.kind === 'color')) {
+    const rep = g.members.reduce((best, id) => (colorTotal(colorById.get(id)!) > colorTotal(colorById.get(best)!) ? id : best))
     for (const id of g.members) colorRep.set(id, rep)
   }
   const colorRepOf = (id: string) => colorRep.get(id) ?? id
@@ -233,8 +267,17 @@ export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: Merge
     // A non-opaque color keeps its hue/step and gains a "-a{pct}" suffix + an
     // 8-digit value, so opacity variants are distinct tokens that sit as SIBLINGS
     // of the opaque step (not nested under it, which would break DTCG export).
-    const name = pct < 100 ? uniqueName(`${fam}/${step}-a${pct}`, usedColorNames) : colorName(fam, step, usedColorNames, scaleLadder(naming.scale, isNeutral))
-    const value = pct < 100 ? rep.hex + Math.round(rep.opacity * 255).toString(16).padStart(2, '0') : rep.hex
+    const name =
+      pct < 100
+        ? uniqueName(`${fam}/${step}-a${pct}`, usedColorNames)
+        : colorName(fam, step, usedColorNames, scaleLadder(naming.scale, isNeutral))
+    const value =
+      pct < 100
+        ? rep.hex +
+          Math.round(rep.opacity * 255)
+            .toString(16)
+            .padStart(2, '0')
+        : rep.hex
     colorPrimitives.push({ name, value, fromIds: members })
     primitiveOfRep.set(repId, name)
     primCtx.set(name, rep.contexts ?? [])
@@ -265,14 +308,62 @@ export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: Merge
     if (keyColors?.text) addRole('text/default', nearestColor(keyColors.text))
   }
 
-  addRole('background/canvas', topBy(neutrals.filter((c) => light(c) > 0.9), (c) => c.usage.fill))
-  addRole('background/subtle', topBy(neutrals.filter((c) => light(c) > 0.8 && light(c) <= 0.95), (c) => c.usage.fill))
-  addRole('background/inverse', topBy(neutrals.filter((c) => light(c) < 0.25), (c) => c.usage.fill + c.usage.text))
-  addRole('text/default', topBy(neutrals.filter((c) => light(c) < 0.4), (c) => c.usage.text))
-  addRole('text/muted', topBy(neutrals.filter((c) => light(c) >= 0.4 && light(c) < 0.7), (c) => c.usage.text))
-  addRole('text/on-inverse', topBy(neutrals.filter((c) => light(c) > 0.9), (c) => c.usage.text || c.usage.fill))
-  addRole('border/default', topBy(neutrals.filter((c) => light(c) >= 0.7 && light(c) < 0.9), (c) => c.usage.stroke))
-  addRole('border/subtle', topBy(neutrals.filter((c) => light(c) >= 0.85), (c) => c.usage.stroke))
+  addRole(
+    'background/canvas',
+    topBy(
+      neutrals.filter((c) => light(c) > 0.9),
+      (c) => c.usage.fill,
+    ),
+  )
+  addRole(
+    'background/subtle',
+    topBy(
+      neutrals.filter((c) => light(c) > 0.8 && light(c) <= 0.95),
+      (c) => c.usage.fill,
+    ),
+  )
+  addRole(
+    'background/inverse',
+    topBy(
+      neutrals.filter((c) => light(c) < 0.25),
+      (c) => c.usage.fill + c.usage.text,
+    ),
+  )
+  addRole(
+    'text/default',
+    topBy(
+      neutrals.filter((c) => light(c) < 0.4),
+      (c) => c.usage.text,
+    ),
+  )
+  addRole(
+    'text/muted',
+    topBy(
+      neutrals.filter((c) => light(c) >= 0.4 && light(c) < 0.7),
+      (c) => c.usage.text,
+    ),
+  )
+  addRole(
+    'text/on-inverse',
+    topBy(
+      neutrals.filter((c) => light(c) > 0.9),
+      (c) => c.usage.text || c.usage.fill,
+    ),
+  )
+  addRole(
+    'border/default',
+    topBy(
+      neutrals.filter((c) => light(c) >= 0.7 && light(c) < 0.9),
+      (c) => c.usage.stroke,
+    ),
+  )
+  addRole(
+    'border/subtle',
+    topBy(
+      neutrals.filter((c) => light(c) >= 0.85),
+      (c) => c.usage.stroke,
+    ),
+  )
 
   // Brand fallback (when the user didn't pick one): the most-prominent chromatic
   // color by TOTAL usage — brand accents also appear as borders/icons/links.
@@ -282,9 +373,27 @@ export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: Merge
   const chromatic = inventory.colors.filter((c) => !isNeutral(c))
   const vividChromatic = chromatic.filter((c) => hexToOklch(c.hex).c >= BRAND_MIN_CHROMA)
   addRole('brand/primary', topBy(vividChromatic, colorTotal) ?? topBy(chromatic, colorTotal))
-  addRole('feedback/danger', topBy(chromatic.filter((c) => colorFamily(c.hex) === 'red'), colorTotal))
-  addRole('feedback/success', topBy(chromatic.filter((c) => colorFamily(c.hex) === 'green'), colorTotal))
-  addRole('feedback/warning', topBy(chromatic.filter((c) => ['amber', 'orange', 'yellow'].includes(colorFamily(c.hex))), colorTotal))
+  addRole(
+    'feedback/danger',
+    topBy(
+      chromatic.filter((c) => colorFamily(c.hex) === 'red'),
+      colorTotal,
+    ),
+  )
+  addRole(
+    'feedback/success',
+    topBy(
+      chromatic.filter((c) => colorFamily(c.hex) === 'green'),
+      colorTotal,
+    ),
+  )
+  addRole(
+    'feedback/warning',
+    topBy(
+      chromatic.filter((c) => ['amber', 'orange', 'yellow'].includes(colorFamily(c.hex))),
+      colorTotal,
+    ),
+  )
 
   // Every primitive must be reachable via the published Semantic collection, so
   // give any still-unaliased primitive a fallback role (context group if known,
@@ -325,25 +434,21 @@ export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: Merge
     fontWeights.push({ key, value: style })
   }
 
-  // 6. Build text tokens. First fold any ACCEPTED near-size merges, then group by
-  // STYLE IDENTITY — family + weight/italic + size + case + decoration. Line-height
-  // and letter-spacing are attributes of a style, NOT separate styles, so two
-  // tokens that differ only in leading/tracking collapse into ONE (the most-used
-  // member supplies the line-height / letter-spacing / exact size). This keeps the
-  // style set tight instead of emitting a near-duplicate per line-height value.
-  const typeById = new Map(inventory.type.map((t) => [t.id, t]))
+  // 6. Build text tokens. Only exact duplicate inventory rows may share a
+  // representative before Refine. Distinct size, leading, tracking, case,
+  // decoration, family, weight, and italic values remain in the immutable base.
   const typeRep = new Map<string, string>()
-  for (const g of acceptedGroups.filter((x) => x.kind === 'type')) {
+  for (const g of exactGroups.filter((x) => x.kind === 'type')) {
     const rep = g.members.reduce((best, id) => (typeById.get(id)!.usage > typeById.get(best)!.usage ? id : best))
     for (const id of g.members) typeRep.set(id, rep)
   }
   const typeRepOf = (id: string) => typeRep.get(id) ?? id
-  const identityOf = (t: RawTextToken) => `${t.fontFamily}|${t.fontStyle}|${Math.round(t.fontSize)}|${t.textCase}|${t.textDecoration}`
+  const identityOf = (t: RawTextToken) =>
+    `${t.fontFamily}|${t.fontStyle}|${t.fontSize}|${JSON.stringify(t.lineHeight)}|${JSON.stringify(t.letterSpacing)}|${t.textCase}|${t.textDecoration}`
 
   const idGroups = new Map<string, string[]>()
   for (const t of inventory.type) {
-    // Members of an accepted merge inherit the representative's identity, so a
-    // near-size merge and the leading-fold compose into one token.
+    // Exact duplicate members inherit the representative's identity.
     const key = identityOf(typeById.get(typeRepOf(t.id))!)
     ;(idGroups.get(key) ?? idGroups.set(key, []).get(key)!).push(t.id)
   }
@@ -430,8 +535,131 @@ export function buildHeuristicSystem(inventory: Inventory, acceptedGroups: Merge
       }
     })
 
-  const suggestedMerges = heuristicSuggestions(colorPrimitives, semanticColors, textTokens, colorById, typeById)
-  return normalizeSystem({ colorPrimitives, semanticColors, fontFamilies, fontWeights, fontSizes, lineHeights, letterSpacings, textTokens, suggestedMerges }, inventory)
+  const suggestedMerges = heuristicSuggestions(colorPrimitives, semanticColors, textTokens, colorById, typeById, acceptedGroups)
+  return normalizeSystem(
+    { colorPrimitives, semanticColors, fontFamilies, fontWeights, fontSizes, lineHeights, letterSpacings, textTokens, suggestedMerges },
+    inventory,
+  )
+}
+
+/**
+ * Defensive post-parse guard for AI output. A model may still combine distinct
+ * inventory values despite the prompt; split those rows back into an immutable
+ * base while retaining exact duplicates together.
+ */
+export function restoreDistinctInventoryValues(system: DesignSystem, inventory: Inventory): DesignSystem {
+  const next: DesignSystem = {
+    ...system,
+    colorPrimitives: [],
+    semanticColors: system.semanticColors.map((role) => ({ ...role })),
+    fontFamilies: system.fontFamilies.map((axis) => ({ ...axis })),
+    fontWeights: system.fontWeights.map((axis) => ({ ...axis })),
+    fontSizes: system.fontSizes.map((axis) => ({ ...axis })),
+    lineHeights: system.lineHeights?.map((axis) => ({ ...axis })) ?? [],
+    letterSpacings: system.letterSpacings?.map((axis) => ({ ...axis })) ?? [],
+    textTokens: [],
+    suggestedMerges: system.suggestedMerges?.map((suggestion) => ({ ...suggestion, from: [...suggestion.from] })),
+  }
+  const colors = new Map(inventory.colors.map((color) => [color.id, color]))
+  const types = new Map(inventory.type.map((token) => [token.id, token]))
+  const usedColorNames = new Set<string>()
+  const usedTextNames = new Set<string>()
+  const unique = (name: string, used: Set<string>) => {
+    if (!used.has(name)) {
+      used.add(name)
+      return name
+    }
+    let suffix = 2
+    while (used.has(`${name}-${suffix}`)) suffix++
+    const result = `${name}-${suffix}`
+    used.add(result)
+    return result
+  }
+  const groupsBy = <T>(items: T[], keyOf: (item: T) => string) => {
+    const groups = new Map<string, T[]>()
+    for (const item of items) {
+      const key = keyOf(item)
+      ;(groups.get(key) ?? groups.set(key, []).get(key)!).push(item)
+    }
+    return [...groups.values()]
+  }
+
+  for (const primitive of system.colorPrimitives) {
+    const known = primitive.fromIds.map((id) => colors.get(id)).filter((color): color is RawColor => !!color)
+    const groups = groupsBy(known, (color) => `${color.hex.toLowerCase()}|${color.opacity}`)
+    if (groups.length <= 1) {
+      next.colorPrimitives.push({ ...primitive, name: unique(primitive.name, usedColorNames), fromIds: [...primitive.fromIds] })
+      continue
+    }
+    groups.forEach((group, index) => {
+      const representative = group[0]
+      const value =
+        representative.opacity < 1
+          ? representative.hex +
+            Math.round(representative.opacity * 255)
+              .toString(16)
+              .padStart(2, '0')
+          : representative.hex
+      next.colorPrimitives.push({
+        ...primitive,
+        name: unique(index === 0 ? primitive.name : `${primitive.name}-${index + 1}`, usedColorNames),
+        value,
+        fromIds: group.map((color) => color.id),
+      })
+    })
+  }
+
+  const axisKey = <T extends { key: string; value: string | number }>(axes: T[], value: T['value'], prefix: string): string => {
+    const existing = axes.find((axis) => axis.value === value)
+    if (existing) return existing.key
+    const used = new Set(axes.map((axis) => axis.key))
+    const key = unique(`${prefix}-${axes.length + 1}`, used)
+    axes.push({ key, value } as T)
+    return key
+  }
+
+  for (const token of system.textTokens) {
+    const known = token.fromIds.map((id) => types.get(id)).filter((item): item is RawTextToken => !!item)
+    const groups = groupsBy(
+      known,
+      (item) =>
+        `${item.fontFamily}|${item.fontStyle}|${item.fontSize}|${JSON.stringify(item.lineHeight)}|${JSON.stringify(item.letterSpacing)}|${item.textCase}|${item.textDecoration}`,
+    )
+    if (groups.length <= 1) {
+      next.textTokens.push({ ...token, name: unique(token.name, usedTextNames), fromIds: [...token.fromIds] })
+      continue
+    }
+    groups.forEach((group, index) => {
+      const representative = group[0]
+      const familyKey = axisKey(next.fontFamilies, representative.fontFamily, 'family')
+      const weightKey = axisKey(next.fontWeights, representative.fontStyle, 'weight')
+      const sizeKey = axisKey(next.fontSizes, representative.fontSize, 'size')
+      const lineHeightKey =
+        representative.lineHeight.unit === 'AUTO' ? undefined : axisKey(next.lineHeights!, representative.lineHeight.value, 'line-height')
+      const letterSpacingKey =
+        representative.letterSpacing.value === 0
+          ? undefined
+          : axisKey(next.letterSpacings!, representative.letterSpacing.value, 'letter-spacing')
+      next.textTokens.push({
+        ...token,
+        name: unique(index === 0 ? token.name : `${token.name}-${index + 1}`, usedTextNames),
+        fromIds: group.map((item) => item.id),
+        familyKey,
+        weightKey,
+        sizeKey,
+        lineHeightKey,
+        letterSpacingKey,
+        fontFamily: representative.fontFamily,
+        fontStyle: representative.fontStyle,
+        fontSize: representative.fontSize,
+        lineHeight: representative.lineHeight,
+        letterSpacing: representative.letterSpacing,
+        textCase: representative.textCase,
+        textDecoration: representative.textDecoration,
+      })
+    })
+  }
+  return next
 }
 
 // --- same-purpose merge suggestions (no-AI parity) --------------------------
@@ -445,6 +673,7 @@ function heuristicSuggestions(
   textTokens: TextToken[],
   colorById: Map<string, RawColor>,
   typeById: Map<string, RawTextToken>,
+  acceptedGroups?: MergeGroup[],
 ): MergeSuggestion[] {
   const out: MergeSuggestion[] = []
   const nextId = () => `s${out.length}`
@@ -452,8 +681,7 @@ function heuristicSuggestions(
   // colors: within a family, fold a near-duplicate step (ΔE just past the
   // auto-merge threshold, ≤6) into the family's most-used color. The ΔE gate
   // keeps a real 50–950 ramp intact (adjacent steps are much farther apart).
-  const primUsage = (p: ColorPrimitive) =>
-    p.fromIds.reduce((u, id) => u + (colorById.has(id) ? colorTotal(colorById.get(id)!) : 0), 0)
+  const primUsage = (p: ColorPrimitive) => p.fromIds.reduce((u, id) => u + (colorById.has(id) ? colorTotal(colorById.get(id)!) : 0), 0)
   const familyOf = (name: string) => name.split('/')[0]
   const alphaPct = (value: string) => (value.length >= 9 ? Math.round((parseInt(value.slice(7, 9), 16) / 255) * 100) : 100)
   // Bucket by the NAME's family word (so a preset like `slate` reads correctly in
@@ -472,7 +700,7 @@ function heuristicSuggestions(
     const fam = familyOf(into.name)
     for (const p of sorted.slice(1)) {
       const d = deltaE2000(into.value, p.value)
-      if (d > 2 && d <= 6) {
+      if (d > 0 && d <= 6) {
         out.push({
           id: nextId(),
           kind: 'color',
@@ -480,38 +708,47 @@ function heuristicSuggestions(
           into: into.name,
           rationale: `${p.name} and ${into.name} are nearly the same ${fam} (ΔE ${d.toFixed(1)}).`,
           tier: 'optional',
+          defaultSelected: false,
         })
       }
     }
   }
 
-  // sizes: same family + style, sizes within 2px — fold the lower-usage token
-  // into the higher-usage one (the "14px and 16px are both body" case).
+  // Typography: consolidate one role on one font axis when size, leading, and
+  // tracking remain visually close. Complete-link groups come from cluster.ts,
+  // so a 14/16/18 chain can never exceed the 2px group window.
   const tokUsage = (t: TextToken) => t.fromIds.reduce((u, id) => u + (typeById.get(id)?.usage ?? 0), 0)
-  const byStyle = new Map<string, TextToken[]>()
+  const byRoleAndStyle = new Map<string, TextToken[]>()
   for (const t of textTokens) {
-    // Key on case + decoration too, so a size merge never folds an uppercase or
-    // underlined token into a plain one (parity with cluster/merge guards).
-    const k = `${t.fontFamily}|${t.fontStyle}|${t.textCase ?? ''}|${t.textDecoration ?? ''}`
-    ;(byStyle.get(k) ?? byStyle.set(k, []).get(k)!).push(t)
+    const role = t.name.split('/')[0]
+    const key = `${role}|${t.fontFamily}|${t.fontStyle}|${t.textCase ?? ''}|${t.textDecoration ?? ''}`
+    ;(byRoleAndStyle.get(key) ?? byRoleAndStyle.set(key, []).get(key)!).push(t)
   }
-  for (const toks of byStyle.values()) {
-    if (toks.length < 2) continue
-    const sorted = [...toks].sort((a, b) => a.fontSize - b.fontSize)
-    for (let i = 1; i < sorted.length; i++) {
-      const a = sorted[i - 1]
-      const b = sorted[i]
-      if (b.fontSize - a.fontSize > 0 && b.fontSize - a.fontSize <= 2) {
-        const [hi, lo] = tokUsage(a) >= tokUsage(b) ? [a, b] : [b, a]
-        out.push({
-          id: nextId(),
-          kind: 'size',
-          from: [lo.name],
-          into: hi.name,
-          rationale: `${a.name} (${Math.round(a.fontSize)}px) and ${b.name} (${Math.round(b.fontSize)}px) are nearly the same size.`,
-          tier: 'optional',
-        })
-      }
+  const acceptedTypeGroups = acceptedGroups?.filter((group) => group.kind === 'type').map((group) => new Set(group.members))
+  for (const tokens of byRoleAndStyle.values()) {
+    for (const group of groupSimilarTypography(tokens)) {
+      if (group.length < 2) continue
+      const sourceIds = new Set(group.flatMap((token) => token.fromIds))
+      if (acceptedTypeGroups && !acceptedTypeGroups.some((accepted) => [...sourceIds].every((id) => accepted.has(id)))) continue
+      const survivor = group.reduce((best, token) => {
+        const usageDelta = tokUsage(token) - tokUsage(best)
+        if (usageDelta !== 0) return usageDelta > 0 ? token : best
+        const tokenIsWhole = Number.isInteger(token.fontSize)
+        const bestIsWhole = Number.isInteger(best.fontSize)
+        if (tokenIsWhole !== bestIsWhole) return tokenIsWhole ? token : best
+        return token.fontSize > best.fontSize ? token : best
+      })
+      const sources = group.filter((token) => token.name !== survivor.name)
+      const sizes = [...new Set(group.map((token) => Math.round(token.fontSize * 100) / 100))].sort((a, b) => a - b)
+      out.push({
+        id: nextId(),
+        kind: 'size',
+        from: sources.map((token) => token.name),
+        into: survivor.name,
+        rationale: `${survivor.fontFamily} ${survivor.fontStyle}: ${sizes.join('/')}px share one role and compatible spacing; keep ${survivor.name}.`,
+        tier: 'recommended',
+        defaultSelected: true,
+      })
     }
   }
 
@@ -524,7 +761,7 @@ function heuristicSuggestions(
   const categoryOf = (name: string) => name.split('/')[0]
   const byAlias = new Map<string, SemanticColor[]>()
   for (const s of semanticColors) {
-    const k = `${s.alias}|${categoryOf(s.name)}`
+    const k = `${s.alias}|${s.darkAlias ?? s.alias}|${categoryOf(s.name)}`
     ;(byAlias.get(k) ?? byAlias.set(k, []).get(k)!).push(s)
   }
   for (const roles of byAlias.values()) {
@@ -536,10 +773,31 @@ function heuristicSuggestions(
       into: roles[0].name,
       rationale: `${roles.map((r) => r.name).join(', ')} all map to ${roles[0].alias}.`,
       tier: 'recommended',
+      defaultSelected: true,
     })
   }
 
   return out
+}
+
+/** Add deterministic local recommendations after AI parsing/restoration. Local
+ * typography safety wins over model confidence; non-duplicate AI suggestions
+ * remain available as optional curation. */
+export function withLocalMergeSuggestions(system: DesignSystem, inventory: Inventory, acceptedGroups?: MergeGroup[]): DesignSystem {
+  const colorById = new Map(inventory.colors.map((color) => [color.id, color]))
+  const typeById = new Map(inventory.type.map((token) => [token.id, token]))
+  const local = heuristicSuggestions(system.colorPrimitives, system.semanticColors, system.textTokens, colorById, typeById, acceptedGroups)
+  const keyOf = (suggestion: MergeSuggestion) => `${suggestion.kind}|${[...suggestion.from].sort().join(',')}|${suggestion.into}`
+  const localKeys = new Set(local.map(keyOf))
+  const retained = (system.suggestedMerges ?? []).filter((suggestion) => suggestion.kind !== 'size' && !localKeys.has(keyOf(suggestion)))
+  return {
+    ...system,
+    suggestedMerges: [...local, ...retained].map((suggestion, index) => ({
+      ...suggestion,
+      id: `s${index}`,
+      from: [...suggestion.from],
+    })),
+  }
 }
 
 function topBy<T>(items: T[], score: (x: T) => number): T | undefined {

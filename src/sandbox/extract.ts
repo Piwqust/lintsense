@@ -61,7 +61,8 @@ function nodeContext(node: BaseNode): string[] {
   let component = ''
   let frame = ''
   while (n && n.type !== 'PAGE' && n.type !== 'DOCUMENT') {
-    if (!component && (n.type === 'COMPONENT' || n.type === 'INSTANCE' || n.type === 'COMPONENT_SET') && isMeaningfulName(n.name)) component = n.name
+    if (!component && (n.type === 'COMPONENT' || n.type === 'INSTANCE' || n.type === 'COMPONENT_SET') && isMeaningfulName(n.name))
+      component = n.name
     else if (!frame && (n.type === 'FRAME' || n.type === 'SECTION') && isMeaningfulName(n.name)) frame = n.name
     n = n.parent
   }
@@ -71,10 +72,7 @@ function nodeContext(node: BaseNode): string[] {
 
 const PROGRESS_EVERY = 400
 
-export async function extractInventory(
-  scope: ScanScope = 'page',
-  onProgress?: (done: number, total: number) => void,
-): Promise<Inventory> {
+export async function extractInventory(scope: ScanScope = 'page', onProgress?: (done: number, total: number) => void): Promise<Inventory> {
   const colorMap = new Map<string, RawColor>()
   const typeMap = new Map<string, RawTextToken>()
   let colorSeq = 0
@@ -94,7 +92,15 @@ export async function extractInventory(
     const key = `${hex}|${Math.round(opacity * 100)}`
     let entry = colorMap.get(key)
     if (!entry) {
-      entry = { id: `c${colorSeq++}`, hex, opacity, usage: { fill: 0, stroke: 0, text: 0, gradient: 0 }, samples: [], contexts: [], pages: [] }
+      entry = {
+        id: `c${colorSeq++}`,
+        hex,
+        opacity,
+        usage: { fill: 0, stroke: 0, text: 0, gradient: 0 },
+        samples: [],
+        contexts: [],
+        pages: [],
+      }
       colorMap.set(key, entry)
     }
     entry.usage[role] = (entry.usage[role] ?? 0) + 1
@@ -117,7 +123,12 @@ export async function extractInventory(
       if (paint.visible === false) continue
       if (paint.type === 'SOLID') {
         addColor(rgbToHex(paint.color), (paint.opacity ?? 1) * mult, role, sample, contexts)
-      } else if (paint.type === 'GRADIENT_LINEAR' || paint.type === 'GRADIENT_RADIAL' || paint.type === 'GRADIENT_ANGULAR' || paint.type === 'GRADIENT_DIAMOND') {
+      } else if (
+        paint.type === 'GRADIENT_LINEAR' ||
+        paint.type === 'GRADIENT_RADIAL' ||
+        paint.type === 'GRADIENT_ANGULAR' ||
+        paint.type === 'GRADIENT_DIAMOND'
+      ) {
         collectGradient(paint, sample, contexts, mult)
       }
     }
@@ -156,7 +167,7 @@ export async function extractInventory(
         // shape with an opaque fill reads as 30% on canvas). Fold it in so the token
         // captures the real alpha. Only the node's OWN opacity — a parent frame's
         // opacity is a composition effect, not part of a child color's identity.
-        const nodeAlpha = 'opacity' in node ? (node as SceneNode & { opacity?: number }).opacity ?? 1 : 1
+        const nodeAlpha = 'opacity' in node ? ((node as SceneNode & { opacity?: number }).opacity ?? 1) : 1
         // TEXT colors come from per-segment fills below, not node-level fills.
         if (node.type !== 'TEXT' && 'fills' in node && Array.isArray(node.fills)) {
           collectPaints(node.fills, 'fill', node.name, contexts, nodeAlpha)
@@ -252,11 +263,14 @@ export async function extractInventory(
     }
   } else {
     activePage = figma.currentPage.name
-    const nodes = scope === 'selection' && figma.currentPage.selection.length > 0 ? selectionNodes() : (() => {
-      const out: SceneNode[] = []
-      collectVisible(figma.currentPage, out, false)
-      return out
-    })()
+    const nodes =
+      scope === 'selection' && figma.currentPage.selection.length > 0
+        ? selectionNodes()
+        : (() => {
+            const out: SceneNode[] = []
+            collectVisible(figma.currentPage, out, false)
+            return out
+          })()
     total = nodes.length
     await processNodes(nodes)
     scannedPages.push(figma.currentPage.name)

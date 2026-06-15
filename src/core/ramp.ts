@@ -8,19 +8,7 @@ import { colorFamily } from './heuristic'
 import { NEUTRAL_FAMILIES, scaleStep, type Scale } from './naming'
 
 /** Canonical family order (matches the heuristic vocabulary, neutral first). */
-export const FAMILY_ORDER = [
-  'neutral',
-  'red',
-  'orange',
-  'amber',
-  'yellow',
-  'green',
-  'teal',
-  'blue',
-  'indigo',
-  'violet',
-  'pink',
-]
+export const FAMILY_ORDER = ['neutral', 'red', 'orange', 'amber', 'yellow', 'green', 'teal', 'blue', 'indigo', 'violet', 'pink']
 
 export interface RampSwatch {
   id: string

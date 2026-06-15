@@ -7,7 +7,9 @@ import { deltaE2000, hexAlpha } from '../core/color'
 import type { ApplyOptions, ApplyResult, DesignSystem, VerifySnapshot } from '../shared/types'
 
 function ch(x: number): string {
-  return Math.round(x * 255).toString(16).padStart(2, '0')
+  return Math.round(x * 255)
+    .toString(16)
+    .padStart(2, '0')
 }
 function rgbaToHex(c: RGBA): string {
   const base = `#${ch(c.r)}${ch(c.g)}${ch(c.b)}`
@@ -101,18 +103,34 @@ async function auditRebind(system: DesignSystem, options: ApplyOptions | undefin
   return { scannedNodes, boundColorPaints, unboundMatchable }
 }
 
-const WRITABLE_PAINTS = new Set<string>(['SOLID', 'GRADIENT_LINEAR', 'GRADIENT_RADIAL', 'GRADIENT_ANGULAR', 'GRADIENT_DIAMOND', 'IMAGE', 'VIDEO'])
+const WRITABLE_PAINTS = new Set<string>([
+  'SOLID',
+  'GRADIENT_LINEAR',
+  'GRADIENT_RADIAL',
+  'GRADIENT_ANGULAR',
+  'GRADIENT_DIAMOND',
+  'IMAGE',
+  'VIDEO',
+])
 
 function styleIdOf(value: string | typeof figma.mixed): string | null {
   return typeof value === 'string' && value !== '' ? value : null
 }
 
-function countPaints(paints: readonly Paint[], prims: { hex: string; alpha: number }[], threshold: number): { bound: number; unbound: number } {
+function countPaints(
+  paints: readonly Paint[],
+  prims: { hex: string; alpha: number }[],
+  threshold: number,
+): { bound: number; unbound: number } {
   if (paints.some((p) => !WRITABLE_PAINTS.has(p.type))) return { bound: 0, unbound: 0 }
   return countStylePaints(paints, prims, threshold)
 }
 
-function countStylePaints(paints: readonly Paint[], prims: { hex: string; alpha: number }[], threshold: number): { bound: number; unbound: number } {
+function countStylePaints(
+  paints: readonly Paint[],
+  prims: { hex: string; alpha: number }[],
+  threshold: number,
+): { bound: number; unbound: number } {
   let bound = 0
   let unbound = 0
   for (const paint of paints) {

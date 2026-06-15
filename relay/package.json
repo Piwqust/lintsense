@@ -1,0 +1,30 @@
+{
+  "name": "lintsense-relay",
+  "version": "0.1.0",
+  "description": "Repository-local loopback relay for LintSense hosted AI providers.",
+  "license": "MIT",
+  "type": "commonjs",
+  "bin": {
+    "lintsense-relay": "./index.js"
+  },
+  "main": "./index.js",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node index.js",
+    "test": "node test.js"
+  },
+  "keywords": [
+    "figma",
+    "lintsense",
+    "cors",
+    "relay",
+    "proxy",
+    "ai"
+  ],
+  "files": [
+    "index.js",
+    "README.md"
+  ]
+}

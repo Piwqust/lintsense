@@ -161,7 +161,7 @@ export function deltaE2000(hex1: string, hex2: string): number {
     if (delthp > 180) delthp -= 360
     else if (delthp < -180) delthp += 360
   }
-  const deltHp = 2 * Math.sqrt(c1p * c2p) * Math.sin((deg2rad(delthp)) / 2)
+  const deltHp = 2 * Math.sqrt(c1p * c2p) * Math.sin(deg2rad(delthp) / 2)
 
   let avgHp = h1p + h2p
   if (c1p * c2p !== 0) {
@@ -183,12 +183,7 @@ export function deltaE2000(hex1: string, hex2: string): number {
   const sh = 1 + 0.015 * avgCp * t
   const rt = -Math.sin(deg2rad(2 * deltRo)) * rc
 
-  return Math.sqrt(
-    Math.pow(deltLp / sl, 2) +
-      Math.pow(deltCp / sc, 2) +
-      Math.pow(deltHp / sh, 2) +
-      rt * (deltCp / sc) * (deltHp / sh),
-  )
+  return Math.sqrt(Math.pow(deltLp / sl, 2) + Math.pow(deltCp / sc, 2) + Math.pow(deltHp / sh, 2) + rt * (deltCp / sc) * (deltHp / sh))
 }
 
 // --- WCAG contrast ----------------------------------------------------------

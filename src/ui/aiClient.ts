@@ -1,21 +1,10 @@
-// Runs the AI generation round-trip from the UI iframe: build a request (pure,
-// from core/ai), fetch it, extract the assistant text, then hand it to the
-// existing prompt.ts parser. Kept thin — all the testable logic is in core/ai
-// and core/prompt; this layer is just fetch + error mapping + relay routing.
-
 import {
-  buildAnthropicRequest,
-  buildCerebrasRequest,
-  buildDeepSeekRequest,
-  buildGeminiRequest,
-  buildGrokRequest,
-  buildGroqRequest,
-  buildOpenAICompatRequest,
-  buildOpenAIRequest,
-  buildOpenRouterRequest,
-  extractErrorMessage,
+  buildProviderRequest,
   extractorFor,
-  PROVIDER_META,
+  LOCAL_BASE_URLS,
+  normalizeLocalBaseUrl,
+  PROVIDER_CAPABILITIES,
+  RELAY_URL,
   wrapWithRelay,
   type AIRequest,
   type LiveProvider,
@@ -24,112 +13,138 @@ import { parseSystem } from '../core/prompt'
 import type { DesignSystem, PluginSettings } from '../shared/types'
 
 export type GenerateResult = { ok: true; system: DesignSystem } | { ok: false; error: string }
+export type SessionCredentials = Partial<Record<LiveProvider, string>>
 
-/** Read the per-provider API key (preferred) with a fallback to the legacy
- *  single `apiKey` field. New code should write to `apiKeys[provider]`. */
-export function keyFor(provider: LiveProvider, settings: PluginSettings): string {
-  const k = settings.apiKeys?.[provider]
-  return (k && k.trim()) || settings.apiKey || ''
+const CLIENT_TIMEOUT_MS = 65000
+const LOCAL_BASE_URL_ERROR = `Choose an approved Local server: ${LOCAL_BASE_URLS.join(' or ')}.`
+
+interface FetchRuntime {
+  fetchImpl?: typeof fetch
+  setTimeoutImpl?: (handler: () => void, timeoutMs: number) => number
+  clearTimeoutImpl?: (timeoutId: number) => void
 }
 
-/** Read the per-provider model selection with a fallback to legacy `model`. */
+function isAbortError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError'
+}
+
+export function keyFor(provider: LiveProvider, credentials: SessionCredentials): string {
+  return credentials[provider]?.trim() ?? ''
+}
+
 export function modelFor(provider: LiveProvider, settings: PluginSettings): string {
-  const m = settings.models?.[provider]
-  return (m && m.trim()) || settings.model || PROVIDER_META[provider].defaultModel
+  return settings.models[provider]?.trim() || PROVIDER_CAPABILITIES[provider].defaultModel
 }
 
-async function readJson(res: Response): Promise<unknown> {
-  const text = await res.text()
+async function readJson(response: Response): Promise<unknown> {
+  const text = await response.text()
   try {
     return JSON.parse(text)
   } catch {
-    return text // non-JSON body (e.g. an HTML error page) — surfaced as-is below
+    return null
   }
+}
+
+export async function fetchJsonWithTimeout(
+  request: AIRequest,
+  timeoutMs = CLIENT_TIMEOUT_MS,
+  runtime: FetchRuntime = {},
+): Promise<{ response: Response; body: unknown }> {
+  const fetchImpl = runtime.fetchImpl ?? fetch
+  const setTimeoutImpl = runtime.setTimeoutImpl ?? globalThis.setTimeout
+  const clearTimeoutImpl = runtime.clearTimeoutImpl ?? globalThis.clearTimeout
+  const controller = new AbortController()
+  const timeout = setTimeoutImpl(() => controller.abort(), timeoutMs)
+  try {
+    const response = await fetchImpl(request.url, {
+      method: 'POST',
+      headers: request.headers,
+      body: JSON.stringify(request.body),
+      signal: controller.signal,
+    })
+    const body = await readJson(response)
+    return { response, body }
+  } finally {
+    clearTimeoutImpl(timeout)
+  }
+}
+
+function relayErrorMessage(status: number, body: unknown): string | null {
+  const code =
+    typeof body === 'object' && body !== null && 'error' in body && typeof (body as { error?: unknown }).error === 'string'
+      ? (body as { error: string }).error
+      : ''
+  if (status === 408 || status === 504 || code === 'upstream_timeout') return 'The provider request timed out. Try again.'
+  if (code === 'upstream_rejected' || code === 'redirect_rejected') return 'The local relay rejected the provider upstream contract.'
+  if (code === 'response_too_large') return 'The provider response exceeded the relay size limit.'
+  return null
 }
 
 function httpErrorMessage(provider: LiveProvider, status: number, body: unknown): string {
-  const detail = extractErrorMessage(body) ?? (typeof body === 'string' ? body.slice(0, 200) : '')
-  const label = PROVIDER_META[provider].label
-  if (status === 401 || status === 403) return `Authentication failed (${status}). Check your ${label} API key.`
-  if (status === 404 && provider === 'local')
-    return `Endpoint not found (404). Check the base URL and that the model is installed.${detail ? ` — ${detail}` : ''}`
-  if (status === 429) return `Rate limited (429). Wait a moment and try again.${detail ? ` — ${detail}` : ''}`
-  if (status >= 500) return `${label} error (${status}). Try again shortly.${detail ? ` — ${detail}` : ''}`
-  return `Request failed (${status})${detail ? `: ${detail}` : '.'}`
+  const capability = PROVIDER_CAPABILITIES[provider]
+  const relayMessage = capability.transport === 'relay' ? relayErrorMessage(status, body) : null
+  if (relayMessage) return relayMessage
+  if (status === 401 || status === 403) return `Authentication failed (${status}). Check your ${capability.label} credential.`
+  if (status === 404 && provider === 'local') return 'Local endpoint not found (404). Check the base URL and installed model.'
+  if (status === 429) return 'The provider rate limit was reached (429). Wait and try again.'
+  if (status === 408 || status === 504) return 'The provider request timed out. Try again.'
+  if (status >= 500) return `${capability.label} returned an error (${status}). Try again shortly.`
+  return `Request failed (${status}).`
 }
 
-function networkErrorMessage(provider: LiveProvider, settings: PluginSettings): string {
-  // A thrown fetch (TypeError) from a null-origin iframe is almost always CORS or
-  // an unreachable host — give a provider-specific, actionable hint.
-  if (settings.useRelay) {
-    return `Couldn't reach the LintSense relay at ${settings.relayUrl || 'http://localhost:8787'}. Run \`npx lintsense-relay\` and try again.`
-  }
-  if (provider === 'local') {
-    return `Couldn't reach ${settings.baseUrl || 'the local server'}. Make sure it's running and CORS is enabled (e.g. start Ollama with OLLAMA_ORIGINS="*", or enable CORS in LM Studio).`
-  }
-  if (provider === 'anthropic') {
-    return `Couldn't reach Anthropic. Check your connection; the request may have been blocked.`
-  }
-  // Hosted providers (OpenAI, Cerebras, Gemini, Groq, Grok, DeepSeek, OpenRouter)
-  // all block null-origin CORS — point the user at the relay.
-  const label = PROVIDER_META[provider].label
-  return `Couldn't reach ${label}. Hosted providers block direct browser calls — enable the local relay (Settings → Use relay) or run \`npx lintsense-relay\`.`
+function networkErrorMessage(provider: LiveProvider): string {
+  const transport = PROVIDER_CAPABILITIES[provider].transport
+  if (transport === 'relay') return `Couldn't reach the LintSense relay at ${RELAY_URL}. Run \`node relay/index.js\` from the repository.`
+  if (transport === 'local') return "Couldn't reach the Local server. Make sure it is running and allows the Figma plugin origin."
+  return "Couldn't reach Anthropic. Check the connection and try again."
 }
 
-function requestFor(provider: LiveProvider, prompt: string, settings: PluginSettings): AIRequest {
-  const apiKey = keyFor(provider, settings)
+export function requestFor(provider: LiveProvider, prompt: string, settings: PluginSettings, credentials: SessionCredentials): AIRequest {
+  const request = buildProviderRequest(provider, prompt, {
+    credential: keyFor(provider, credentials),
+    model: modelFor(provider, settings),
+    baseUrl: settings.baseUrl,
+  })
+  return wrapWithRelay(provider, request)
+}
+
+export async function generateSystem(
+  provider: LiveProvider,
+  prompt: string,
+  settings: PluginSettings,
+  credentials: SessionCredentials,
+): Promise<GenerateResult> {
+  const capability = PROVIDER_CAPABILITIES[provider]
+  const credential = keyFor(provider, credentials)
   const model = modelFor(provider, settings)
-  switch (provider) {
-    case 'anthropic':
-      return buildAnthropicRequest(prompt, { apiKey, model })
-    case 'openai':
-      return buildOpenAIRequest(prompt, { apiKey, model })
-    case 'cerebras':
-      return buildCerebrasRequest(prompt, { apiKey, model })
-    case 'gemini':
-      return buildGeminiRequest(prompt, { apiKey, model })
-    case 'groq':
-      return buildGroqRequest(prompt, { apiKey, model })
-    case 'grok':
-      return buildGrokRequest(prompt, { apiKey, model })
-    case 'deepseek':
-      return buildDeepSeekRequest(prompt, { apiKey, model })
-    case 'openrouter':
-      return buildOpenRouterRequest(prompt, { apiKey, model })
-    case 'local':
-      return buildOpenAICompatRequest(prompt, { baseUrl: settings.baseUrl, apiKey: settings.apiKey, model: settings.model })
+  if (capability.credential === 'required' && !credential) {
+    return { ok: false, error: `Enter your ${capability.label} credential first.` }
   }
-}
-
-/** Validate inputs, POST the request, extract text, and parse it into a system. */
-export async function generateSystem(provider: LiveProvider, prompt: string, settings: PluginSettings): Promise<GenerateResult> {
-  const meta = PROVIDER_META[provider]
-  if (meta.needsKey && !keyFor(provider, settings).trim()) return { ok: false, error: `Enter your ${meta.label} API key first.` }
-  if (meta.needsBaseUrl && !settings.baseUrl.trim()) return { ok: false, error: 'Enter the local server base URL first.' }
-  if (provider === 'local' && !settings.model.trim()) return { ok: false, error: 'Enter the model name your server should use.' }
-
-  let req = requestFor(provider, prompt, settings)
-  // Relay path: hosted providers go through the local proxy. Local servers and
-  // Anthropic already work CORS-direct, but we still let users opt in (the relay
-  // pass-through is identical, so no behavior change).
-  if (settings.useRelay && provider !== 'local') {
-    req = wrapWithRelay(req, settings.relayUrl || 'http://localhost:8787')
+  if (capability.needsBaseUrl && !settings.baseUrl.trim()) {
+    return { ok: false, error: 'Enter the Local server base URL first.' }
   }
+  if (provider === 'local' && !normalizeLocalBaseUrl(settings.baseUrl)) {
+    return { ok: false, error: LOCAL_BASE_URL_ERROR }
+  }
+  if (!model) return { ok: false, error: 'Enter the model name first.' }
 
-  let res: Response
+  const request = requestFor(provider, prompt, settings, credentials)
+  let response: Response
+  let body: unknown
   try {
-    res = await fetch(req.url, { method: 'POST', headers: req.headers, body: JSON.stringify(req.body) })
-  } catch {
-    return { ok: false, error: networkErrorMessage(provider, settings) }
+    ;({ response, body } = await fetchJsonWithTimeout(request))
+  } catch (error) {
+    if (isAbortError(error)) {
+      return { ok: false, error: 'The provider request timed out. Try again.' }
+    }
+    return { ok: false, error: networkErrorMessage(provider) }
   }
 
-  const body = await readJson(res)
-  if (!res.ok) return { ok: false, error: httpErrorMessage(provider, res.status, body) }
+  if (!response.ok) return { ok: false, error: httpErrorMessage(provider, response.status, body) }
 
   const text = extractorFor(provider)(body)
-  if (!text) return { ok: false, error: 'The model returned no usable text. Try again or use the Copy-paste tab.' }
-
+  if (!text) return { ok: false, error: 'The provider returned a malformed response with no usable text.' }
   const parsed = parseSystem(text)
-  if (!parsed.ok) return { ok: false, error: `The model's reply wasn't valid: ${parsed.errors.slice(0, 2).join('; ')}` }
+  if (!parsed.ok) return { ok: false, error: `The model reply was invalid: ${parsed.errors.slice(0, 2).join('; ')}` }
   return { ok: true, system: parsed.system }
 }

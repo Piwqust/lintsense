@@ -60,7 +60,9 @@ function micro(name: string, fn: () => void, iters: number) {
   for (let i = 0; i < iters; i++) fn()
   const dt = performance.now() - t0
   const opsPerMs = iters / dt
-  console.log(`  ${name.padEnd(16)} ${iters.toLocaleString().padStart(11)} iters  ${dt.toFixed(1).padStart(8)} ms  ${(dt * 1e6 / iters).toFixed(1).padStart(7)} ns/op  ${Math.round(opsPerMs).toLocaleString().padStart(9)} ops/ms`)
+  console.log(
+    `  ${name.padEnd(16)} ${iters.toLocaleString().padStart(11)} iters  ${dt.toFixed(1).padStart(8)} ms  ${((dt * 1e6) / iters).toFixed(1).padStart(7)} ns/op  ${Math.round(opsPerMs).toLocaleString().padStart(9)} ops/ms`,
+  )
 }
 
 async function main() {
@@ -82,7 +84,9 @@ async function main() {
     for (let i = 0; i < hexes.length; i++) for (let j = i + 1; j < hexes.length; j++) acc += deltaE2000(hexes[i], hexes[j])
     const dt = performance.now() - t0
     const pairs = (n * (n - 1)) / 2
-    console.log(`  colors=${String(n).padStart(5)}  pairs=${pairs.toLocaleString().padStart(9)}  ${dt.toFixed(1).padStart(8)} ms   (acc=${acc.toFixed(0)})`)
+    console.log(
+      `  colors=${String(n).padStart(5)}  pairs=${pairs.toLocaleString().padStart(9)}  ${dt.toFixed(1).padStart(8)} ms   (acc=${acc.toFixed(0)})`,
+    )
   }
 
   console.log('\n=== clusterAll, real wall-clock (includes setTimeout(0) yields) ===')
@@ -91,7 +95,9 @@ async function main() {
     const t0 = performance.now()
     const groups = await clusterAll(inv)
     const dt = performance.now() - t0
-    console.log(`  colors=${String(n).padStart(5)}  type=${String(Math.floor(n / 4)).padStart(4)}  ${dt.toFixed(1).padStart(8)} ms   groups=${groups.length}`)
+    console.log(
+      `  colors=${String(n).padStart(5)}  type=${String(Math.floor(n / 4)).padStart(4)}  ${dt.toFixed(1).padStart(8)} ms   groups=${groups.length}`,
+    )
   }
 
   console.log('\n=== buildHeuristicSystem, per call ===')
@@ -104,7 +110,9 @@ async function main() {
     for (let i = 0; i < iters; i++) buildHeuristicSystem(inv, groups)
     const dt = (performance.now() - t0) / iters
     const sys = buildHeuristicSystem(inv, groups)
-    console.log(`  colors=${String(n).padStart(5)}  ${dt.toFixed(2).padStart(8)} ms/op   prims=${String(sys.colorPrimitives.length).padStart(4)} sem=${String(sys.semanticColors.length).padStart(4)} text=${sys.textTokens.length}`)
+    console.log(
+      `  colors=${String(n).padStart(5)}  ${dt.toFixed(2).padStart(8)} ms/op   prims=${String(sys.colorPrimitives.length).padStart(4)} sem=${String(sys.semanticColors.length).padStart(4)} text=${sys.textTokens.length}`,
+    )
   }
 
   console.log('\nbench complete')

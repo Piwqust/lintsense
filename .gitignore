@@ -3,3 +3,32 @@ dist/
 *.log
 .DS_Store
 .claude/
+.idea/
+.vscode/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Local runtime and generated data
+logs/
+tmp/
+temp/
+coverage/
+build/
+data/
+*.sqlite
+*.sqlite3
+*.db
+
+# Python hook caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/

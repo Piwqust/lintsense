@@ -8,7 +8,12 @@
       "WebFetch(domain:evilmartians.com)",
       "WebFetch(domain:medium.com)",
       "WebFetch(domain:github.com)",
-      "WebFetch(domain:thedesignsystem.guide)"
+      "WebFetch(domain:thedesignsystem.guide)",
+      "Bash(head -100 memory/figma-design-system-plugin.md)",
+      "Bash(head -100 \"memory/Figma design-system plugin.md\")",
+      "Bash(git checkout *)",
+      "Bash(npm run *)",
+      "Bash(npm test *)"
     ]
   }
 }
