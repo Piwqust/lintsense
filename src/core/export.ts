@@ -1,6 +1,6 @@
-// Stage 7 — DTCG-compatible token export. Mirrors the two-collection model:
-// a "primitive" group (raw color + font axes) and a "semantic" group (color
-// aliases + typography composites that reference the primitives).
+// Stage 7 - DTCG-compatible token export. Colors keep the two-tier alias model;
+// typography is exported as literal composite styles because LintSense does not
+// publish typography axes as Figma Variables.
 
 import type { DesignSystem, LineHeight } from '../shared/types'
 
@@ -38,25 +38,12 @@ function lineHeightToString(lh: LineHeight): string {
 
 export function toDTCG(system: DesignSystem): string {
   const colorGroup: TokenNode = {}
-  const familyGroup: TokenNode = {}
-  const weightGroup: TokenNode = {}
-  const sizeGroup: TokenNode = {}
-  const primitive: TokenNode = { color: colorGroup, font: { family: familyGroup, weight: weightGroup, size: sizeGroup } }
+  const primitive: TokenNode = { color: colorGroup }
   const semantic: TokenNode = {}
 
   for (const c of system.colorPrimitives) {
     setPath(colorGroup, c.name.split('/'), { $type: 'color', $value: c.value })
   }
-  for (const f of system.fontFamilies) {
-    familyGroup[f.key] = { $type: 'fontFamily', $value: f.value }
-  }
-  for (const w of system.fontWeights) {
-    weightGroup[w.key] = { $type: 'fontWeight', $value: w.value }
-  }
-  for (const s of system.fontSizes) {
-    sizeGroup[s.key] = { $type: 'dimension', $value: `${s.value}px` }
-  }
-
   for (const sem of system.semanticColors) {
     setPath(semantic, sem.name.split('/'), { $type: 'color', $value: `{primitive.color.${sem.alias.split('/').join('.')}}` })
   }
@@ -64,9 +51,9 @@ export function toDTCG(system: DesignSystem): string {
     setPath(semantic, t.name.split('/'), {
       $type: 'typography',
       $value: {
-        fontFamily: `{primitive.font.family.${t.familyKey}}`,
-        fontWeight: `{primitive.font.weight.${t.weightKey}}`,
-        fontSize: `{primitive.font.size.${t.sizeKey}}`,
+        fontFamily: t.fontFamily,
+        fontWeight: t.fontStyle,
+        fontSize: `${t.fontSize}px`,
         lineHeight: lineHeightToString(t.lineHeight),
         letterSpacing: t.letterSpacing.unit === 'PERCENT' ? `${t.letterSpacing.value}%` : `${t.letterSpacing.value}px`,
       },

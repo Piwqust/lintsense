@@ -20,8 +20,11 @@ import {
   RELAY_URL,
   wrapWithRelay,
 } from '../src/core/ai'
+import { buildAiReviewPlan, buildAiReviewPrompt, cacheAiReviewDecisions, parseAiReviewResponse } from '../src/core/aiReview'
+import { buildContinuousManagerReport, buildSnapshotInventoryState } from '../src/core/continuous'
 import { fetchJsonWithTimeout, generateSystem, keyFor, modelFor, requestFor } from '../src/ui/aiClient'
 import { contrastRatio, deltaE2000, hexAlpha, hexToOklch, hexToRgba, nearestColorIndex } from '../src/core/color'
+import { buildDeviationInbox, dismissDeviation, resolveDeviation, restoreDeviation } from '../src/core/deviations'
 import { clusterAll, clusterColorFamilies, clusterTypeByWeight } from '../src/core/cluster'
 import { estimateResult } from '../src/core/estimate'
 import {
@@ -33,8 +36,16 @@ import {
 } from '../src/core/heuristic'
 import { applyMerge, applyMergeSuggestions, dryRunMerge, fingerprintSystem, replayMergeSuggestions, revertMerge } from '../src/core/merge'
 import { deriveDarkMode } from '../src/core/modes'
+import { buildReconciliationReport, legacyTypographyCleanupCandidates } from '../src/core/library'
 import { applyAliases, applyRenames } from '../src/core/overlay'
 import { primitiveNameCandidates, scaleLadder, scaleStep, semanticRoleCandidates, textNameCandidates } from '../src/core/naming'
+import {
+  addPolicyException,
+  DEFAULT_TOKEN_POLICY,
+  evaluateTokenPolicy,
+  fingerprintTokenPolicy,
+  removePolicyException,
+} from '../src/core/policy'
 import { normalizeSystem } from '../src/core/normalize'
 import { annotatePages } from '../src/core/pages'
 import { buildPrompt, parseSystem } from '../src/core/prompt'
@@ -588,6 +599,17 @@ const inv: Inventory = {
   const dtcgObj = JSON.parse(dtcg)
   check('DTCG has primitive + semantic groups', !!dtcgObj.primitive && !!dtcgObj.semantic)
   check('DTCG semantic colors use aliases', JSON.stringify(dtcgObj.semantic).includes('{primitive.color.'))
+  check('DTCG does not publish typography axis primitives', dtcgObj.primitive.font === undefined)
+  const exportedTypography = JSON.stringify(dtcgObj.semantic)
+  const firstExportedText = system.textTokens[0]
+  check(
+    'DTCG typography uses literal style values',
+    !!firstExportedText &&
+      exportedTypography.includes(`"fontFamily":"${firstExportedText.fontFamily}"`) &&
+      exportedTypography.includes(`"fontWeight":"${firstExportedText.fontStyle}"`) &&
+      exportedTypography.includes(`"fontSize":"${firstExportedText.fontSize}px"`) &&
+      !exportedTypography.includes('{primitive.font.'),
+  )
   // prefix collision (a name is a path-prefix of another) must not drop a token
   const collide = JSON.stringify(
     JSON.parse(
@@ -1590,6 +1612,9 @@ const inv: Inventory = {
     locale: 'en',
     lastColors: 0,
     lastType: 0,
+    policy: DEFAULT_TOKEN_POLICY,
+    deviationResolutions: [],
+    aiReviewCache: [],
   }
   const sessionCredentials = { local: 'local-session-key', openai: 'openai-session-key', anthropic: 'anthropic-session-key' }
   check(
@@ -1678,6 +1703,7 @@ const inv: Inventory = {
   check('settings migration removes legacy credential fields and values', !/apiKey|legacy-sentinel|legacy-map-sentinel/.test(migratedJson))
   check('settings migration removes stale relay customization', !/useRelay|relayUrl|unsupported/.test(migratedJson))
   check('settings migration preserves the legacy active model preference', migrated?.models?.openai === 'legacy-openai-model')
+  check('settings migration preserves a valid token policy', migrated?.policy?.version === 1)
 
   // --- light/dark mode derivation ---------------------------------------------
   // inv has white (#ffffff → neutral/0), near-black text, and a blue brand.
@@ -2813,6 +2839,389 @@ const inv: Inventory = {
   check(
     'the same system and inventory produce the same health report',
     JSON.stringify(auditHealth(healthSystem, healthInventory)) === JSON.stringify(partialHealth),
+  )
+
+  // --- token growth policy ----------------------------------------------------
+  const strictPolicy = {
+    ...DEFAULT_TOKEN_POLICY,
+    maxColorPrimitives: 1,
+    maxSemanticRoles: 1,
+    maxTextStyles: 1,
+    maxColorStepsPerFamily: 1,
+    semanticPrefixes: ['background'],
+  }
+  const policySystem: DesignSystem = {
+    ...healthSystem,
+    textTokens: [
+      ...healthSystem.textTokens,
+      {
+        ...healthSystem.textTokens[0],
+        name: 'body/lg',
+        fromIds: [],
+        fontSize: 18,
+      },
+    ],
+  }
+  const policyReport = evaluateTokenPolicy(policySystem, strictPolicy)
+  check(
+    'policy reports every configured growth boundary without mutating the system',
+    policyReport.findings.some((finding) => finding.rule === 'color-budget') &&
+      policyReport.findings.some((finding) => finding.rule === 'semantic-budget') &&
+      policyReport.findings.some((finding) => finding.rule === 'text-style-budget') &&
+      policyReport.findings.some((finding) => finding.rule === 'color-family-budget') &&
+      policyReport.findings.some((finding) => finding.rule === 'semantic-vocabulary'),
+  )
+  check(
+    'policy metrics expose counts and limits without a composite score',
+    policyReport.metrics.colorPrimitives.limit === 1 &&
+      policyReport.metrics.textStyles.count === policySystem.textTokens.length &&
+      !Object.keys(policyReport.metrics).some((key) => /score|grade|overall/i.test(key)),
+  )
+  const firstPolicyFinding = policyReport.findings[0]
+  const policyWithException = addPolicyException(
+    strictPolicy,
+    firstPolicyFinding.rule,
+    firstPolicyFinding.target,
+    'Legacy system approved during migration.',
+  )
+  const exceptedReport = evaluateTokenPolicy(policySystem, policyWithException)
+  check(
+    'policy exceptions require a reason and downgrade only the addressed finding',
+    exceptedReport.findings.find((finding) => finding.id === firstPolicyFinding.id)?.excepted === true &&
+      exceptedReport.metrics.activeExceptions === 1 &&
+      exceptedReport.findings.filter((finding) => finding.excepted).length === 1,
+  )
+  check(
+    'removing an exception restores the warning',
+    evaluateTokenPolicy(policySystem, removePolicyException(policyWithException, firstPolicyFinding.id)).findings.find(
+      (finding) => finding.id === firstPolicyFinding.id,
+    )?.excepted === false,
+  )
+  check(
+    'policy fingerprint is deterministic across prefix and exception ordering',
+    fingerprintTokenPolicy({
+      ...policyWithException,
+      semanticPrefixes: [...policyWithException.semanticPrefixes].reverse(),
+      exceptions: [...policyWithException.exceptions].reverse(),
+    }) === fingerprintTokenPolicy(policyWithException),
+  )
+
+  // --- deviation inbox -------------------------------------------------------
+  const deviationInbox = buildDeviationInbox(healthSystem, healthInventory)
+  check(
+    'deviation inbox surfaces uncovered colors and text styles',
+    deviationInbox.visible.some((item) => item.kind === 'new-color') &&
+      deviationInbox.visible.some((item) => item.kind === 'new-text-style'),
+  )
+  const dismissedDeviation = deviationInbox.visible[0]
+  const dismissedResolutions = dismissDeviation([], dismissedDeviation)
+  const hiddenDeviationInbox = buildDeviationInbox(healthSystem, healthInventory, dismissedResolutions)
+  check(
+    'dismissed deviation stays hidden while its fingerprint is unchanged',
+    !hiddenDeviationInbox.visible.some((item) => item.id === dismissedDeviation.id) && hiddenDeviationInbox.dismissed === 1,
+  )
+  const changedInventory: Inventory = {
+    ...healthInventory,
+    colors: healthInventory.colors.map((item) =>
+      dismissedDeviation.kind === 'new-color' && dismissedDeviation.id.includes(item.hex.toLowerCase())
+        ? { ...item, usage: { ...item.usage, fill: item.usage.fill + 1 } }
+        : item,
+    ),
+    type: healthInventory.type.map((item) =>
+      dismissedDeviation.kind === 'new-text-style' && dismissedDeviation.title.includes(item.fontFamily)
+        ? { ...item, usage: item.usage + 1 }
+        : item,
+    ),
+  }
+  check(
+    'dismissed deviation returns when its evidence changes',
+    buildDeviationInbox(healthSystem, changedInventory, dismissedResolutions).visible.some((item) => item.id === dismissedDeviation.id),
+  )
+  check('restoring a deviation removes its saved resolution', restoreDeviation(dismissedResolutions, dismissedDeviation.id).length === 0)
+  const duplicateRoleInbox = buildDeviationInbox(
+    {
+      ...healthSystem,
+      semanticColors: [...healthSystem.semanticColors, { name: 'surface/duplicate', alias: healthSystem.semanticColors[0].alias }],
+    },
+    healthInventory,
+  )
+  check(
+    'deviation inbox detects semantic roles with identical effective targets',
+    duplicateRoleInbox.visible.some((item) => item.kind === 'duplicate-semantic-role'),
+  )
+  const operationalInventory: Inventory = {
+    ...healthInventory,
+    meta: {
+      ...healthInventory.meta,
+      bindings: { boundColorPaints: 2, unboundColorPaints: 3, boundTextSegments: 1, unboundTextSegments: 2 },
+    },
+    library: {
+      colorVariables: [
+        {
+          id: 'managed-unused-color',
+          name: 'legacy/unused',
+          collection: 'Primitives',
+          managed: true,
+          hidden: true,
+          modeValues: { Mode: '#123456' },
+          used: 0,
+        },
+      ],
+      textStyles: [
+        {
+          id: 'managed-unused-text',
+          name: 'legacy/text',
+          managed: true,
+          remote: false,
+          fontFamily: 'Inter',
+          fontStyle: 'Regular',
+          fontSize: 12,
+          lineHeight: { unit: 'AUTO' },
+          letterSpacing: { unit: 'PERCENT', value: 0 },
+          textCase: 'ORIGINAL',
+          textDecoration: 'NONE',
+          used: 0,
+        },
+      ],
+    },
+  }
+  const operationalInbox = buildDeviationInbox(policySystem, operationalInventory, [], policyReport)
+  check(
+    'deviation inbox unifies bindings, policy, and unused managed items',
+    operationalInbox.visible.some((item) => item.kind === 'unbound-color') &&
+      operationalInbox.visible.some((item) => item.kind === 'unbound-text') &&
+      operationalInbox.visible.some((item) => item.kind === 'policy-limit') &&
+      operationalInbox.visible.some((item) => item.kind === 'unused-managed-item'),
+  )
+  const uncoveredColor = deviationInbox.visible.find((item) => item.kind === 'new-color')
+  const mappedColorSystem = uncoveredColor ? resolveDeviation(healthSystem, healthInventory, uncoveredColor, 'map') : healthSystem
+  check(
+    'mapping a color deviation attaches its source to an existing primitive',
+    mappedColorSystem.colorPrimitives.some((item) => uncoveredColor?.sourceId && item.fromIds.includes(uncoveredColor.sourceId)),
+  )
+  const uncoveredText = deviationInbox.visible.find((item) => item.kind === 'new-text-style')
+  const acceptedTextSystem = uncoveredText ? resolveDeviation(healthSystem, healthInventory, uncoveredText, 'accept') : healthSystem
+  check(
+    'accepting a text deviation creates a literal compatible Text Style token',
+    acceptedTextSystem.textTokens.some((item) => uncoveredText?.sourceId && item.fromIds.includes(uncoveredText.sourceId)) &&
+      validateSystem(acceptedTextSystem).length === 0,
+  )
+  const duplicateDeviation = duplicateRoleInbox.visible.find((item) => item.kind === 'duplicate-semantic-role')
+  const mergedRoleSystem = duplicateDeviation
+    ? resolveDeviation(
+        {
+          ...healthSystem,
+          semanticColors: [...healthSystem.semanticColors, { name: 'surface/duplicate', alias: healthSystem.semanticColors[0].alias }],
+        },
+        healthInventory,
+        duplicateDeviation,
+        'merge',
+      )
+    : healthSystem
+  check(
+    'merging a duplicate-role deviation removes only redundant roles',
+    mergedRoleSystem.semanticColors.length === healthSystem.semanticColors.length,
+  )
+
+  // --- existing-system reconciliation ---------------------------------------
+  const reconciliationLibrary = {
+    colorVariables: [
+      {
+        id: 'user-primitive-conflict',
+        name: 'neutral/0',
+        collection: 'Primitives',
+        managed: false,
+        hidden: false,
+        modeValues: { Mode: '#ffffff' },
+        used: 1,
+      },
+      {
+        id: 'managed-primitive',
+        name: 'neutral/0/lintsense',
+        canonicalName: 'neutral/0',
+        collection: 'Primitives',
+        managed: true,
+        hidden: true,
+        modeValues: { Mode: '#ffffff' },
+        used: 2,
+      },
+      {
+        id: 'user-semantic-conflict',
+        name: 'text/default',
+        collection: 'Semantic',
+        managed: false,
+        hidden: false,
+        modeValues: { Light: 'alias:user' },
+        used: 1,
+      },
+      {
+        id: 'managed-old',
+        name: 'old/managed',
+        collection: 'Primitives',
+        managed: true,
+        hidden: true,
+        modeValues: { Mode: '#000000' },
+        used: 0,
+      },
+      {
+        id: 'legacy-font-size',
+        name: 'font/size/md',
+        collection: 'Primitives',
+        managed: true,
+        hidden: true,
+        modeValues: { Mode: '16' },
+        used: 0,
+      },
+      {
+        id: 'user-legacy-font-size',
+        name: 'font/size/user',
+        collection: 'Primitives',
+        managed: false,
+        hidden: true,
+        modeValues: { Mode: '18' },
+        used: 0,
+      },
+    ],
+    textStyles: [],
+  }
+  const reconciliationReport = buildReconciliationReport(healthSystem, reconciliationLibrary)
+  check(
+    'reconciliation reuses canonical managed items and preserves user name conflicts',
+    reconciliationReport.items.some((item) => item.proposedName === 'neutral/0' && item.action === 'reuse') &&
+      reconciliationReport.items.some((item) => item.proposedName === 'text/default' && item.action === 'rename-create') &&
+      reconciliationReport.counts.deprecate >= 1,
+  )
+  const cleanupCandidates = legacyTypographyCleanupCandidates(reconciliationLibrary)
+  check(
+    'legacy cleanup includes only marked typography Variables',
+    cleanupCandidates.length === 1 && cleanupCandidates[0].id === 'legacy-font-size',
+  )
+
+  // --- continuous manager ---------------------------------------------------
+  const inventoryState = buildSnapshotInventoryState(healthInventory, 1)
+  const baselineSnapshot = createSnapshot(healthSystem, [], new Date('2026-06-15T00:00:00.000Z'), healthInventory, 1)
+  const unchangedContinuous = buildContinuousManagerReport(healthSystem, healthInventory, baselineSnapshot, {
+    ...DEFAULT_TOKEN_POLICY,
+    exceptions: [{ id: 'x', rule: 'color-budget', target: 'colors', reason: 'approved' }],
+  })
+  check(
+    'continuous manager recognizes an unchanged approved inventory',
+    baselineSnapshot.inventoryState?.fingerprint === inventoryState.fingerprint &&
+      unchangedContinuous.unchanged &&
+      unchangedContinuous.newColorFingerprints.length === 0,
+  )
+  const changedContinuous = buildContinuousManagerReport(
+    healthSystem,
+    {
+      ...healthInventory,
+      colors: healthInventory.colors.map((item, index) => (index === 0 ? { ...item, contexts: ['New component'] } : item)),
+    },
+    baselineSnapshot,
+    DEFAULT_TOKEN_POLICY,
+  )
+  check(
+    'continuous manager reports only new raw fingerprints and token trends',
+    !changedContinuous.unchanged && changedContinuous.newColorFingerprints.length >= 1 && changedContinuous.tokenTrend.textStyles === 0,
+  )
+  const managerMessages: UIToPlugin[] = [
+    { type: 'cancel-scan' },
+    { type: 'preview-legacy-typography-cleanup' },
+    { type: 'apply-legacy-typography-cleanup', ids: ['legacy-font-size'] },
+  ]
+  check(
+    'manager message contract covers cancellation and previewed cleanup',
+    managerMessages.map((message) => message.type).join(',') ===
+      'cancel-scan,preview-legacy-typography-cleanup,apply-legacy-typography-cleanup',
+  )
+
+  // --- compact AI semantic review -------------------------------------------
+  const aiReviewSystem: DesignSystem = {
+    ...healthSystem,
+    colorPrimitives: healthSystem.colorPrimitives.map((item, index) =>
+      index === 1 ? { ...item, fromIds: [healthInventory.colors[0].id] } : { ...item },
+    ),
+    semanticColors: [{ name: 'palette/blue', alias: 'neutral/500' }],
+  }
+  const aiReviewInventory: Inventory = {
+    ...healthInventory,
+    colors: healthInventory.colors.map((item, index) => (index === 0 ? { ...item, contexts: ['Primary Button', 'CTA'] } : item)),
+  }
+  const aiPlan = buildAiReviewPlan(aiReviewSystem, aiReviewInventory, DEFAULT_TOKEN_POLICY)
+  const allowedAiTarget = aiPlan.pendingItems[0]?.allowedRoles[0] ?? ''
+  check(
+    'compact AI plan sends only ambiguous roles with an allowlist',
+    aiPlan.pendingItems.length === 1 && aiPlan.pendingItems[0].currentRole === 'palette/blue' && allowedAiTarget.length > 0,
+  )
+  const compactPrompt = buildAiReviewPrompt(aiPlan)
+  check(
+    'compact AI prompt omits the full design system and constrains role choices',
+    compactPrompt.includes('"allowedRoles"') && !compactPrompt.includes('"colorPrimitives"') && !compactPrompt.includes('"textTokens"'),
+  )
+  const validAiDecision = parseAiReviewResponse(
+    JSON.stringify({
+      decisions: [
+        {
+          id: aiPlan.pendingItems[0].id,
+          action: 'assign',
+          target: allowedAiTarget,
+          confidence: 0.93,
+          reasonCode: 'primary-action-context',
+        },
+      ],
+    }),
+    aiPlan,
+  )
+  check('compact AI parser accepts an allowlisted decision', validAiDecision.ok)
+  check(
+    'compact AI parser rejects invented semantic roles',
+    !parseAiReviewResponse(
+      JSON.stringify({
+        decisions: [
+          {
+            id: aiPlan.pendingItems[0].id,
+            action: 'assign',
+            target: 'invented/random',
+            confidence: 0.9,
+            reasonCode: 'invented-role',
+          },
+        ],
+      }),
+      aiPlan,
+    ).ok,
+  )
+  const cachedAiReview = validAiDecision.ok ? cacheAiReviewDecisions([], aiPlan, validAiDecision.decisions) : []
+  const cachedPlan = buildAiReviewPlan(aiReviewSystem, aiReviewInventory, DEFAULT_TOKEN_POLICY, cachedAiReview)
+  check(
+    'unchanged AI decisions are reused from the fingerprint cache',
+    cachedPlan.pendingItems.length === 0 && cachedPlan.cachedDecisions.length === 1,
+  )
+  check(
+    'unrelated policy budgets do not invalidate semantic AI decisions',
+    buildAiReviewPlan(
+      aiReviewSystem,
+      aiReviewInventory,
+      { ...DEFAULT_TOKEN_POLICY, maxTextStyles: DEFAULT_TOKEN_POLICY.maxTextStyles + 1 },
+      cachedAiReview,
+    ).cachedDecisions.length === 1,
+  )
+  check(
+    'semantic vocabulary changes invalidate semantic AI decisions',
+    buildAiReviewPlan(
+      aiReviewSystem,
+      aiReviewInventory,
+      { ...DEFAULT_TOKEN_POLICY, semanticPrefixes: DEFAULT_TOKEN_POLICY.semanticPrefixes.filter((item) => item !== 'brand') },
+      cachedAiReview,
+    ).pendingItems.length === 1,
+  )
+  const changedAiReviewInventory: Inventory = {
+    ...aiReviewInventory,
+    colors: aiReviewInventory.colors.map((item, index) =>
+      index === 0 ? { ...item, contexts: ['Secondary Link', 'Navigation Link'] } : item,
+    ),
+  }
+  check(
+    'changed AI evidence invalidates only the affected cache entry',
+    buildAiReviewPlan(aiReviewSystem, changedAiReviewInventory, DEFAULT_TOKEN_POLICY, cachedAiReview).pendingItems.length === 1,
   )
 
   // --- developer-mode audit compatibility ------------------------------------

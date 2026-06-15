@@ -3,8 +3,9 @@
 // settings via figma.clientStorage.
 
 import { applySystem, previewLayers, previewMergeImpact } from './sandbox/apply'
+import { applyLegacyTypographyCleanup, previewLegacyTypographyCleanup } from './sandbox/cleanup'
 import { deleteSnapshot, loadSnapshots, saveSnapshot } from './core/snapshot'
-import { extractInventory } from './sandbox/extract'
+import { extractInventory, ScanCancelledError } from './sandbox/extract'
 import { buildVerifySnapshot } from './sandbox/report'
 import type { PluginToUI, UIToPlugin } from './shared/messages'
 import { sanitizePersistedSettings } from './shared/types'
@@ -12,6 +13,7 @@ import { sanitizePersistedSettings } from './shared/types'
 const SETTINGS_KEY = 'lintsense.settings'
 const MIN_W = 360
 const MIN_H = 480
+let scanGeneration = 0
 
 // Fixed dark theme — no themeColors (the UI ships its own palette).
 figma.showUI(__html__, { width: 420, height: 640 })
@@ -31,12 +33,26 @@ figma.ui.onmessage = async (message: UIToPlugin) => {
   try {
     switch (message.type) {
       case 'scan': {
-        const inventory = await extractInventory(message.scope ?? 'page', (done, total) => post({ type: 'scan-progress', done, total }))
-        post({ type: 'inventory', inventory })
+        const generation = ++scanGeneration
+        try {
+          const inventory = await extractInventory(
+            message.scope ?? 'page',
+            (done, total) => post({ type: 'scan-progress', done, total }),
+            () => generation !== scanGeneration,
+          )
+          if (generation === scanGeneration) post({ type: 'inventory', inventory })
+        } catch (error) {
+          if (error instanceof ScanCancelledError) post({ type: 'scan-cancelled' })
+          else throw error
+        }
+        break
+      }
+      case 'cancel-scan': {
+        scanGeneration++
         break
       }
       case 'apply': {
-        const result = await applySystem(message.system, message.options)
+        const result = await applySystem(message.system, message.options, (progress) => post({ type: 'apply-progress', progress }))
         // Dev mode: independently re-read the document so the work can be audited.
         let verify
         if (message.options?.devMode) {
@@ -78,9 +94,23 @@ figma.ui.onmessage = async (message: UIToPlugin) => {
         break
       }
       case 'save-snapshot': {
-        const result = await saveSnapshot(figma.clientStorage, message.system)
+        const result = await saveSnapshot(
+          figma.clientStorage,
+          message.system,
+          new Date(),
+          message.inventory,
+          message.policyExceptionCount ?? 0,
+        )
         if (result.ok) post({ type: 'snapshots-result', operation: 'save', history: result.history })
         else post({ type: 'snapshots-error', operation: 'save', code: result.code })
+        break
+      }
+      case 'preview-legacy-typography-cleanup': {
+        post({ type: 'legacy-typography-cleanup-preview', preview: await previewLegacyTypographyCleanup() })
+        break
+      }
+      case 'apply-legacy-typography-cleanup': {
+        post({ type: 'legacy-typography-cleanup-result', result: await applyLegacyTypographyCleanup(message.ids) })
         break
       }
       case 'delete-snapshot': {

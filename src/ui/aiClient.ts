@@ -13,6 +13,7 @@ import { parseSystem } from '../core/prompt'
 import type { DesignSystem, PluginSettings } from '../shared/types'
 
 export type GenerateResult = { ok: true; system: DesignSystem } | { ok: false; error: string }
+export type GenerateTextResult = { ok: true; text: string } | { ok: false; error: string }
 export type SessionCredentials = Partial<Record<LiveProvider, string>>
 
 const CLIENT_TIMEOUT_MS = 65000
@@ -114,6 +115,19 @@ export async function generateSystem(
   settings: PluginSettings,
   credentials: SessionCredentials,
 ): Promise<GenerateResult> {
+  const generated = await generateText(provider, prompt, settings, credentials)
+  if (!generated.ok) return generated
+  const parsed = parseSystem(generated.text)
+  if (!parsed.ok) return { ok: false, error: `The model reply was invalid: ${parsed.errors.slice(0, 2).join('; ')}` }
+  return { ok: true, system: parsed.system }
+}
+
+export async function generateText(
+  provider: LiveProvider,
+  prompt: string,
+  settings: PluginSettings,
+  credentials: SessionCredentials,
+): Promise<GenerateTextResult> {
   const capability = PROVIDER_CAPABILITIES[provider]
   const credential = keyFor(provider, credentials)
   const model = modelFor(provider, settings)
@@ -144,7 +158,5 @@ export async function generateSystem(
 
   const text = extractorFor(provider)(body)
   if (!text) return { ok: false, error: 'The provider returned a malformed response with no usable text.' }
-  const parsed = parseSystem(text)
-  if (!parsed.ok) return { ok: false, error: `The model reply was invalid: ${parsed.errors.slice(0, 2).join('; ')}` }
-  return { ok: true, system: parsed.system }
+  return { ok: true, text }
 }

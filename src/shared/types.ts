@@ -58,6 +58,76 @@ export type Provider = 'copy-paste' | 'anthropic' | 'openai' | 'cerebras' | 'gem
 
 export type LiveProvider = Exclude<Provider, 'copy-paste'>
 
+export type PolicyRuleCode = 'color-budget' | 'semantic-budget' | 'text-style-budget' | 'color-family-budget' | 'semantic-vocabulary'
+
+export interface PolicyException {
+  id: string
+  rule: PolicyRuleCode
+  target: string
+  reason: string
+}
+
+export interface TokenPolicy {
+  version: 1
+  maxColorPrimitives: number
+  maxSemanticRoles: number
+  maxTextStyles: number
+  maxColorStepsPerFamily: number
+  enforceSemanticVocabulary: boolean
+  semanticPrefixes: string[]
+  exceptions: PolicyException[]
+}
+
+export type DeviationKind =
+  | 'new-color'
+  | 'new-text-style'
+  | 'duplicate-semantic-role'
+  | 'unsupported-semantic-role'
+  | 'policy-limit'
+  | 'unbound-color'
+  | 'unbound-text'
+  | 'unused-managed-item'
+  | 'theme-gap'
+export type DeviationTarget = 'colors' | 'type' | 'semantic' | 'policy' | 'library'
+export type DeviationAction = 'accept' | 'map' | 'merge' | 'ignore' | 'approve-exception' | 'review'
+
+export interface DeviationResolution {
+  id: string
+  fingerprint: string
+  action: 'dismissed'
+}
+
+export interface Deviation {
+  id: string
+  fingerprint: string
+  kind: DeviationKind
+  target: DeviationTarget
+  level: 'warn' | 'info'
+  title: string
+  detail: string
+  impact: string
+  actions: DeviationAction[]
+  sourceId?: string
+  relatedNames?: string[]
+  policyFindingId?: string
+}
+
+export interface DeviationInbox {
+  all: Deviation[]
+  visible: Deviation[]
+  dismissed: number
+}
+
+export interface AiReviewCacheEntry {
+  itemId: string
+  itemFingerprint: string
+  policyFingerprint: string
+  action: 'keep' | 'assign'
+  target?: string
+  confidence: number
+  reasonCode: string
+}
+
 const PROVIDERS: readonly Provider[] = [
   'copy-paste',
   'anthropic',
@@ -90,6 +160,9 @@ export interface PluginSettings {
   locale: 'en' | 'ru'
   lastColors: number
   lastType: number
+  policy: TokenPolicy
+  deviationResolutions: DeviationResolution[]
+  aiReviewCache: AiReviewCacheEntry[]
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -118,6 +191,96 @@ const SETTING_KEYS = [
   'lastType',
 ] as const
 
+const POLICY_RULES: readonly PolicyRuleCode[] = [
+  'color-budget',
+  'semantic-budget',
+  'text-style-budget',
+  'color-family-budget',
+  'semantic-vocabulary',
+]
+
+function sanitizePolicy(value: unknown): TokenPolicy | undefined {
+  if (!isRecord(value) || value.version !== 1) return undefined
+  const numericKeys = ['maxColorPrimitives', 'maxSemanticRoles', 'maxTextStyles', 'maxColorStepsPerFamily'] as const
+  if (numericKeys.some((key) => typeof value[key] !== 'number' || !Number.isFinite(value[key]) || value[key] < 1)) return undefined
+  if (typeof value.enforceSemanticVocabulary !== 'boolean' || !Array.isArray(value.semanticPrefixes) || !Array.isArray(value.exceptions)) {
+    return undefined
+  }
+  const semanticPrefixes = value.semanticPrefixes.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+  const exceptions: PolicyException[] = []
+  for (const item of value.exceptions) {
+    if (
+      !isRecord(item) ||
+      typeof item.id !== 'string' ||
+      typeof item.rule !== 'string' ||
+      !POLICY_RULES.includes(item.rule as PolicyRuleCode) ||
+      typeof item.target !== 'string' ||
+      typeof item.reason !== 'string' ||
+      item.reason.trim().length === 0
+    ) {
+      continue
+    }
+    exceptions.push({
+      id: item.id,
+      rule: item.rule as PolicyRuleCode,
+      target: item.target,
+      reason: item.reason.trim(),
+    })
+  }
+  return {
+    version: 1,
+    maxColorPrimitives: Math.round(value.maxColorPrimitives as number),
+    maxSemanticRoles: Math.round(value.maxSemanticRoles as number),
+    maxTextStyles: Math.round(value.maxTextStyles as number),
+    maxColorStepsPerFamily: Math.round(value.maxColorStepsPerFamily as number),
+    enforceSemanticVocabulary: value.enforceSemanticVocabulary,
+    semanticPrefixes: [...new Set(semanticPrefixes.map((item) => item.trim().toLowerCase()))],
+    exceptions,
+  }
+}
+
+function sanitizeDeviationResolutions(value: unknown): DeviationResolution[] {
+  if (!Array.isArray(value)) return []
+  const resolutions: DeviationResolution[] = []
+  for (const item of value) {
+    if (!isRecord(item) || typeof item.id !== 'string' || typeof item.fingerprint !== 'string' || item.action !== 'dismissed') {
+      continue
+    }
+    resolutions.push({ id: item.id, fingerprint: item.fingerprint, action: 'dismissed' })
+  }
+  return resolutions.slice(-250)
+}
+
+function sanitizeAiReviewCache(value: unknown): AiReviewCacheEntry[] {
+  if (!Array.isArray(value)) return []
+  const entries: AiReviewCacheEntry[] = []
+  for (const item of value) {
+    if (
+      !isRecord(item) ||
+      typeof item.itemId !== 'string' ||
+      typeof item.itemFingerprint !== 'string' ||
+      typeof item.policyFingerprint !== 'string' ||
+      (item.action !== 'keep' && item.action !== 'assign') ||
+      (item.target !== undefined && typeof item.target !== 'string') ||
+      typeof item.confidence !== 'number' ||
+      !Number.isFinite(item.confidence) ||
+      typeof item.reasonCode !== 'string'
+    ) {
+      continue
+    }
+    entries.push({
+      itemId: item.itemId,
+      itemFingerprint: item.itemFingerprint,
+      policyFingerprint: item.policyFingerprint,
+      action: item.action,
+      ...(typeof item.target === 'string' ? { target: item.target } : {}),
+      confidence: Math.min(1, Math.max(0, item.confidence)),
+      reasonCode: item.reasonCode,
+    })
+  }
+  return entries.slice(-250)
+}
+
 /**
  * Selects only canonical non-secret settings and migrates the legacy active
  * `model` field. Legacy credential and relay fields are never returned.
@@ -142,6 +305,10 @@ export function sanitizePersistedSettings(value: unknown): Partial<PluginSetting
     models[clean.provider] = value.model
   }
   clean.models = models
+  const policy = sanitizePolicy(value.policy)
+  if (policy) clean.policy = policy
+  clean.deviationResolutions = sanitizeDeviationResolutions(value.deviationResolutions)
+  clean.aiReviewCache = sanitizeAiReviewCache(value.aiReviewCache)
   return clean
 }
 
@@ -186,6 +353,47 @@ export interface RawTextToken {
   pages?: string[] // page names where it appears (set during extraction)
 }
 
+export interface ExistingColorVariable {
+  id: string
+  name: string
+  canonicalName?: string
+  collection: string
+  managed: boolean
+  hidden: boolean
+  modeValues: Record<string, string>
+  used: number
+}
+
+export interface ExistingTextStyle {
+  id: string
+  name: string
+  canonicalName?: string
+  managed: boolean
+  remote: boolean
+  fontFamily: string
+  fontStyle: string
+  fontSize: number
+  lineHeight: LineHeight
+  letterSpacing: LetterSpacing
+  textCase: string
+  textDecoration: string
+  used: number
+}
+
+export interface ExistingLibraryInventory {
+  colorVariables: ExistingColorVariable[]
+  textStyles: ExistingTextStyle[]
+}
+
+export interface BindingInventory {
+  boundColorPaints: number
+  unboundColorPaints: number
+  boundTextSegments: number
+  unboundTextSegments: number
+  unboundColorSamples?: string[]
+  unboundTextSamples?: string[]
+}
+
 export interface Inventory {
   meta: {
     pageName: string
@@ -194,9 +402,11 @@ export interface Inventory {
     pages?: string[]
     /** Why the scan came back empty, so the UI can tailor the empty state. */
     reason?: 'empty_selection' | 'empty_page' | 'empty_file'
+    bindings?: BindingInventory
   }
   colors: RawColor[]
   type: RawTextToken[]
+  library?: ExistingLibraryInventory
 }
 
 // ---------------------------------------------------------------------------
@@ -234,10 +444,10 @@ export interface TypeWeightCluster {
 // Two-tier, two-collection model:
 //   Primitives collection — raw values, hidden from publishing:
 //     colorPrimitives  (neutral/0..1000, blue/500, …)
-//     fontFamilies / fontWeights / fontSizes  (the typography axes)
+//     fontFamilies / fontWeights / fontSizes  (internal typography lookup axes)
 //   Semantic collection — the tokens designers actually use:
 //     semanticColors   (aliases pointing at a color primitive)
-//     textTokens       (role/size composites that reference the font axes)
+//     textTokens       (role/size composites with resolved literal style values)
 // ---------------------------------------------------------------------------
 
 /** Tier-1 raw color, e.g. { name: 'blue/500', value: '#0088ff' }. */
@@ -257,7 +467,7 @@ export interface SemanticColor {
   darkAlias?: string // a ColorPrimitive.name used in the Dark mode (defaults to alias)
 }
 
-/** Typography axis primitives (kept out of token names). */
+/** Internal typography lookup axes used for generation, merge, and validation. */
 export interface FontFamilyToken {
   key: string // 'sans', 'brand', 'mono'
   value: string // Figma font family, e.g. 'SF Pro'
@@ -281,9 +491,8 @@ export interface LetterSpacingToken {
 
 /**
  * A composite text style named only by role/size. The *Key fields reference the
- * typography primitives (for variable binding); fontFamily/fontStyle/fontSize
- * are the resolved literal values (for rendering + loadFontAsync), filled in
- * from the primitive tables at parse/generate time so they always match.
+ * internal typography axes; fontFamily/fontStyle/fontSize are the resolved
+ * literal values used for rendering, export, and Text Style creation.
  */
 export interface TextToken {
   name: string // 'body/md', 'heading/lg', 'body/md-strong'
@@ -429,6 +638,16 @@ export interface DesignSystemSnapshot {
   id: string
   createdAt: string
   system: DesignSystem
+  inventoryState?: SnapshotInventoryState
+}
+
+export interface SnapshotInventoryState {
+  fingerprint: string
+  colorFingerprints: string[]
+  textFingerprints: string[]
+  colorCount: number
+  textCount: number
+  policyExceptionCount: number
 }
 
 export type SnapshotWarningCode = 'corrupt-root' | 'skipped-entries'
@@ -478,6 +697,20 @@ export interface SnapshotDiff {
   aliasChanged: SnapshotAliasChange[]
 }
 
+export interface ContinuousManagerReport {
+  baseline: 'snapshot' | 'legacy-snapshot' | 'none'
+  unchanged: boolean
+  currentFingerprint: string
+  newColorFingerprints: string[]
+  newTextFingerprints: string[]
+  tokenTrend: {
+    colorPrimitives: number
+    semanticRoles: number
+    textStyles: number
+    policyExceptions: number
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Stage 5 — apply result
 // ---------------------------------------------------------------------------
@@ -496,6 +729,12 @@ export interface ApplyOptions {
   /** Developer mode: after applying, re-read the document and return a
    *  VerifySnapshot so the work can be independently audited. */
   devMode?: boolean
+}
+
+export interface ApplyProgress {
+  phase: 'tokens' | 'rebind'
+  done: number
+  total: number
 }
 
 /** Read-only dry run shown before Apply: how many layers/styles would change. */
@@ -529,6 +768,44 @@ export interface ApplyResult {
   boundStyles: number
   /** Remote (library) paint styles that couldn't be bound — they're read-only. */
   skippedRemoteStyles: number
+  reusedManaged: number
+  reusedUserOwned: number
+  renamedConflicts: number
+  deprecatedManaged: number
+  errors: string[]
+}
+
+export type ReconciliationAction = 'reuse' | 'reuse-user-owned' | 'create' | 'rename-create' | 'deprecate'
+export type ReconciliationDomain = 'primitive' | 'semantic' | 'text'
+
+export interface ReconciliationItem {
+  id: string
+  domain: ReconciliationDomain
+  proposedName: string
+  existingName?: string
+  action: ReconciliationAction
+  reason: string
+}
+
+export interface ReconciliationReport {
+  items: ReconciliationItem[]
+  counts: Record<ReconciliationAction, number>
+  conflicts: number
+}
+
+export interface LegacyTypographyCleanupCandidate {
+  id: string
+  name: string
+  collection: string
+}
+
+export interface LegacyTypographyCleanupPreview {
+  candidates: LegacyTypographyCleanupCandidate[]
+}
+
+export interface LegacyTypographyCleanupResult {
+  removed: number
+  skipped: number
   errors: string[]
 }
 
@@ -593,4 +870,30 @@ export interface HealthMetrics {
 export interface HealthReport {
   metrics: HealthMetrics
   findings: AuditFinding[]
+}
+
+export interface PolicyFinding {
+  id: string
+  rule: PolicyRuleCode
+  target: string
+  level: 'warn' | 'info'
+  message: string
+  excepted: boolean
+  exceptionReason?: string
+}
+
+export interface PolicyMetrics {
+  colorPrimitives: { count: number; limit: number }
+  semanticRoles: { count: number; limit: number }
+  textStyles: { count: number; limit: number }
+  largestColorFamily: { family: string | null; count: number; limit: number }
+  unsupportedSemanticRoles: number
+  activeExceptions: number
+}
+
+export interface PolicyReport {
+  policyVersion: 1
+  fingerprint: string
+  metrics: PolicyMetrics
+  findings: PolicyFinding[]
 }

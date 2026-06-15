@@ -1,9 +1,9 @@
-// Stage 5 — apply. Runs in the sandbox. Builds two collections:
-//   "Primitives" — raw color + typography-axis variables, hidden from publishing
-//   "Semantic"   — color aliases + paint styles + text styles bound to the axes
+// Stage 5 - apply. Runs in the sandbox. Builds two color-variable collections
+// and literal text styles. Typography axes remain internal analysis data and are
+// never published as Figma Variables.
 
 import { hexAlpha, hexToRgba, nearestColorIndex } from '../core/color'
-import type { ApplyOptions, ApplyResult, DesignSystem, MergeDocumentImpact, PreviewResult, TextToken } from '../shared/types'
+import type { ApplyOptions, ApplyProgress, ApplyResult, DesignSystem, MergeDocumentImpact, PreviewResult, TextToken } from '../shared/types'
 
 function rgbToHex(c: RGB): string {
   const h = (x: number) =>
@@ -15,6 +15,24 @@ function rgbToHex(c: RGB): string {
 
 function errMsg(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
+}
+
+function uniqueManagedName(base: string, taken: Set<string>): string {
+  let candidate = `${base}/lintsense`
+  let suffix = 2
+  while (taken.has(candidate)) candidate = `${base}/lintsense-${suffix++}`
+  taken.add(candidate)
+  return candidate
+}
+
+function rgbaHex(value: VariableValue | undefined): string | null {
+  if (!value || typeof value !== 'object' || !('r' in value) || !('g' in value) || !('b' in value)) return null
+  const color = value as RGBA
+  const base = rgbToHex(color)
+  if (!('a' in color) || color.a >= 0.999) return base
+  return `${base}${Math.round(color.a * 255)
+    .toString(16)
+    .padStart(2, '0')}`
 }
 
 /** Resolve a collection's variable ids to a name->Variable map (async API). */
@@ -29,7 +47,12 @@ async function variablesByName(ids: readonly string[]): Promise<Map<string, Vari
 // reuses ITS OWN styles and never overwrites a user's same-named paint/text style.
 const STYLE_MARK = 'LintSense'
 const isOurs = (s: { description?: string } | null | undefined) => !!s && (s.description ?? '').includes(STYLE_MARK)
-const markDesc = (pages?: string[]) => (pages && pages.length ? `${STYLE_MARK} · Used on: ${pages.join(', ')}` : STYLE_MARK)
+const canonicalMark = (name: string) => `Canonical: ${name}`
+const markDesc = (pages?: string[], canonical?: string) =>
+  [STYLE_MARK, canonical ? canonicalMark(canonical) : '', pages && pages.length ? `Used on: ${pages.join(', ')}` : '']
+    .filter(Boolean)
+    .join(' · ')
+const hasCanonical = (item: { description?: string }, name: string) => (item.description ?? '').includes(canonicalMark(name))
 
 const normStyle = (s: string) => s.toLowerCase().replace(/\s+/g, '')
 
@@ -58,7 +81,11 @@ function resolveFont(family: string, style: string, idx: Map<string, Map<string,
   return actual ? { family, style: actual } : null
 }
 
-export async function applySystem(system: DesignSystem, options?: ApplyOptions): Promise<ApplyResult> {
+export async function applySystem(
+  system: DesignSystem,
+  options?: ApplyOptions,
+  onProgress?: (progress: ApplyProgress) => void,
+): Promise<ApplyResult> {
   const hidePrimitives = options?.hidePrimitives ?? true
   const createStyles = options?.createStyles ?? false
   const result: ApplyResult = {
@@ -71,6 +98,10 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
     boundText: 0,
     boundStyles: 0,
     skippedRemoteStyles: 0,
+    reusedManaged: 0,
+    reusedUserOwned: 0,
+    renamedConflicts: 0,
+    deprecatedManaged: 0,
     errors: [],
   }
 
@@ -124,114 +155,56 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
 
   const primVarsByName = await variablesByName(primitives.variableIds)
   const semVarsByName = await variablesByName(semantic.variableIds)
+  const primitiveNames = new Set(primVarsByName.keys())
+  const semanticNames = new Set(semVarsByName.keys())
 
   // Hoisted once — both paint and text styles are looked up by name below.
   const paintStylesByName = new Map((await figma.getLocalPaintStylesAsync()).map((s) => [s.name, s]))
   const existingTextStyles = await figma.getLocalTextStylesAsync()
+  const paintStyleNames = new Set(paintStylesByName.keys())
+  const textStyleNames = new Set(existingTextStyles.map((style) => style.name))
+  const tokenTotal = Math.max(1, system.colorPrimitives.length + system.semanticColors.length + system.textTokens.length)
+  let tokenDone = 0
+  const reportToken = () => onProgress?.({ phase: 'tokens', done: ++tokenDone, total: tokenTotal })
 
   // --- color primitives (hidden) ---
   const colorVars = new Map<string, Variable>()
   for (const prim of system.colorPrimitives) {
     try {
-      let v = primVarsByName.get(prim.name)
+      let v =
+        [...primVarsByName.values()].find(
+          (candidate) => isOurs(candidate) && (candidate.name === prim.name || hasCanonical(candidate, prim.name)),
+        ) ?? primVarsByName.get(prim.name)
+      let created = false
+      if (v && !isOurs(v)) {
+        if (rgbaHex(v.valuesByMode[pMode])?.toLowerCase() === prim.value.toLowerCase()) {
+          colorVars.set(prim.name, v)
+          result.reusedUserOwned++
+          reportToken()
+          continue
+        }
+        v = figma.variables.createVariable(uniqueManagedName(prim.name, primitiveNames), primitives, 'COLOR')
+        result.variables++
+        result.renamedConflicts++
+        created = true
+      }
       if (!v) {
         v = figma.variables.createVariable(prim.name, primitives, 'COLOR')
+        primitiveNames.add(prim.name)
         result.variables++
+        created = true
+      }
+      if (!created) {
+        result.reusedManaged++
       }
       v.setValueForMode(pMode, hexToRgba(prim.value))
       v.hiddenFromPublishing = hidePrimitives
-      if (prim.pages && prim.pages.length) v.description = `Used on: ${prim.pages.join(', ')}`
+      v.description = markDesc(prim.pages, prim.name)
       colorVars.set(prim.name, v)
     } catch (err) {
       result.errors.push(`color ${prim.name}: ${errMsg(err)}`)
     }
-  }
-
-  // --- typography axis primitives (hidden) ---
-  const familyVars = new Map<string, Variable>()
-  const weightVars = new Map<string, Variable>()
-  const sizeVars = new Map<string, Variable>()
-  const lineHeightVars = new Map<string, Variable>()
-  const letterSpacingVars = new Map<string, Variable>()
-
-  for (const f of system.fontFamilies) {
-    try {
-      const name = `font/family/${f.key}`
-      let v = primVarsByName.get(name)
-      if (!v) {
-        v = figma.variables.createVariable(name, primitives, 'STRING')
-        result.variables++
-      }
-      v.setValueForMode(pMode, f.value)
-      v.hiddenFromPublishing = hidePrimitives
-      familyVars.set(f.key, v)
-    } catch (err) {
-      result.errors.push(`family ${f.key}: ${errMsg(err)}`)
-    }
-  }
-  for (const w of system.fontWeights) {
-    try {
-      const name = `font/weight/${w.key}`
-      let v = primVarsByName.get(name)
-      if (!v) {
-        v = figma.variables.createVariable(name, primitives, 'STRING')
-        result.variables++
-      }
-      v.setValueForMode(pMode, w.value)
-      v.hiddenFromPublishing = hidePrimitives
-      weightVars.set(w.key, v)
-    } catch (err) {
-      result.errors.push(`weight ${w.key}: ${errMsg(err)}`)
-    }
-  }
-  for (const s of system.fontSizes) {
-    try {
-      const name = `font/size/${s.key}`
-      let v = primVarsByName.get(name)
-      if (!v) {
-        v = figma.variables.createVariable(name, primitives, 'FLOAT')
-        result.variables++
-      }
-      v.setValueForMode(pMode, s.value)
-      v.hiddenFromPublishing = hidePrimitives
-      sizeVars.set(s.key, v)
-    } catch (err) {
-      result.errors.push(`size ${s.key}: ${errMsg(err)}`)
-    }
-  }
-  if (system.lineHeights) {
-    for (const lh of system.lineHeights) {
-      try {
-        const name = `font/line-height/${lh.key}`
-        let v = primVarsByName.get(name)
-        if (!v) {
-          v = figma.variables.createVariable(name, primitives, 'FLOAT')
-          result.variables++
-        }
-        v.setValueForMode(pMode, lh.value)
-        v.hiddenFromPublishing = hidePrimitives
-        lineHeightVars.set(lh.key, v)
-      } catch (err) {
-        result.errors.push(`line-height ${lh.key}: ${errMsg(err)}`)
-      }
-    }
-  }
-  if (system.letterSpacings) {
-    for (const ls of system.letterSpacings) {
-      try {
-        const name = `font/letter-spacing/${ls.key}`
-        let v = primVarsByName.get(name)
-        if (!v) {
-          v = figma.variables.createVariable(name, primitives, 'FLOAT')
-          result.variables++
-        }
-        v.setValueForMode(pMode, ls.value)
-        v.hiddenFromPublishing = hidePrimitives
-        letterSpacingVars.set(ls.key, v)
-      } catch (err) {
-        result.errors.push(`letter-spacing ${ls.key}: ${errMsg(err)}`)
-      }
-    }
+    reportToken()
   }
 
   // --- semantic color aliases + paint styles ---
@@ -242,13 +215,29 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
     const target = colorVars.get(sem.alias)
     if (!target) {
       result.errors.push(`semantic ${sem.name}: unknown primitive "${sem.alias}"`)
+      reportToken()
       continue
     }
     try {
-      let alias = semVarsByName.get(sem.name)
+      let alias =
+        [...semVarsByName.values()].find(
+          (candidate) => isOurs(candidate) && (candidate.name === sem.name || hasCanonical(candidate, sem.name)),
+        ) ?? semVarsByName.get(sem.name)
+      let created = false
+      if (alias && !isOurs(alias)) {
+        alias = figma.variables.createVariable(uniqueManagedName(sem.name, semanticNames), semantic, 'COLOR')
+        result.variables++
+        result.renamedConflicts++
+        created = true
+      }
       if (!alias) {
         alias = figma.variables.createVariable(sem.name, semantic, 'COLOR')
+        semanticNames.add(sem.name)
         result.variables++
+        created = true
+      }
+      if (!created) {
+        result.reusedManaged++
       }
       alias.setValueForMode(lightModeId, figma.variables.createVariableAlias(target))
       if (darkModeId) {
@@ -258,18 +247,23 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
       }
       // Keep any unmanaged/leftover modes consistent with Light (never stale).
       for (const mid of extraModeIds) alias.setValueForMode(mid, figma.variables.createVariableAlias(target))
+      alias.description = markDesc(undefined, sem.name)
       if (!semByPrimitive.has(sem.alias)) semByPrimitive.set(sem.alias, alias)
 
       // Minimize color-style creation: variables are applied directly, so a
       // paint style per token is mostly legacy clutter. Only create one when
       // the user opts in; update an existing style we created before, but never
       // a same-named style the USER made (that would detach it from its color).
-      let style = paintStylesByName.get(sem.name)
+      let style =
+        [...paintStylesByName.values()].find(
+          (candidate) => isOurs(candidate) && (candidate.name === sem.name || hasCanonical(candidate, sem.name)),
+        ) ?? paintStylesByName.get(sem.name)
       if (style && !isOurs(style)) style = undefined
       if (!style && createStyles) {
         style = figma.createPaintStyle()
-        style.name = sem.name
-        style.description = markDesc()
+        style.name = paintStyleNames.has(sem.name) ? uniqueManagedName(sem.name, paintStyleNames) : sem.name
+        paintStyleNames.add(style.name)
+        style.description = markDesc(undefined, sem.name)
         paintStylesByName.set(sem.name, style)
         result.paintStyles++
       }
@@ -279,9 +273,10 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
     } catch (err) {
       result.errors.push(`semantic ${sem.name}: ${errMsg(err)}`)
     }
+    reportToken()
   }
 
-  // --- text styles (literal values, then best-effort variable binding) ---
+  // --- text styles (literal values only) ---
   // Resolve each token's font to a style the user actually has installed, so a
   // normalized weight ("Semibold" vs the real "Semi Bold") doesn't fail to load.
   const fontIndex = await buildFontIndex()
@@ -291,16 +286,32 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
       const fontName = resolveFont(token.fontFamily, token.fontStyle, fontIndex)
       if (!fontName) {
         result.errors.push(`text ${token.name}: font "${token.fontFamily} ${token.fontStyle}" is not available`)
+        reportToken()
         continue
       }
       await figma.loadFontAsync(fontName)
       // Reuse only a text style WE created before; never repurpose a user's
       // same-named style (designers commonly already have a "body/md").
-      let style = existingTextStyles.find((s) => s.name === token.name && isOurs(s))
+      let style = existingTextStyles.find(
+        (candidate) => isOurs(candidate) && (candidate.name === token.name || hasCanonical(candidate, token.name)),
+      )
+      const sameNamedUserStyle = existingTextStyles.find(
+        (candidate) => candidate.name === token.name && !candidate.remote && !isOurs(candidate),
+      )
+      if (!style && sameNamedUserStyle && textStyleMatches(sameNamedUserStyle, token, fontName)) {
+        tokenStyles.push({ token, styleId: sameNamedUserStyle.id })
+        result.reusedUserOwned++
+        reportToken()
+        continue
+      }
       if (!style) {
         style = figma.createTextStyle()
-        style.name = token.name
+        style.name = textStyleNames.has(token.name) ? uniqueManagedName(token.name, textStyleNames) : token.name
+        textStyleNames.add(style.name)
         result.textStyles++
+        if (style.name !== token.name) result.renamedConflicts++
+      } else {
+        result.reusedManaged++
       }
       style.fontName = fontName
       style.fontSize = token.fontSize
@@ -308,18 +319,37 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
       style.letterSpacing = token.letterSpacing
       if (token.textCase) style.textCase = token.textCase as TextCase
       if (token.textDecoration) style.textDecoration = token.textDecoration as TextDecoration
-      style.description = markDesc(token.pages)
-
-      // The primitive values mirror the literals, so these binds are safe.
-      bindText(style, 'fontFamily', familyVars.get(token.familyKey), result)
-      bindText(style, 'fontStyle', weightVars.get(token.weightKey), result)
-      bindText(style, 'fontSize', sizeVars.get(token.sizeKey), result)
-      if (token.lineHeightKey) bindText(style, 'lineHeight', lineHeightVars.get(token.lineHeightKey), result)
-      if (token.letterSpacingKey) bindText(style, 'letterSpacing', letterSpacingVars.get(token.letterSpacingKey), result)
+      style.description = markDesc(token.pages, token.name)
 
       tokenStyles.push({ token, styleId: style.id })
     } catch (err) {
       result.errors.push(`text ${token.name}: ${errMsg(err)}`)
+    }
+    reportToken()
+  }
+
+  const desiredPrimitives = new Set(system.colorPrimitives.map((item) => item.name))
+  const desiredSemantics = new Set(system.semanticColors.map((item) => item.name))
+  const desiredText = new Set(system.textTokens.map((item) => item.name))
+  for (const variable of primVarsByName.values()) {
+    const desired = desiredPrimitives.has(variable.name) || [...desiredPrimitives].some((name) => hasCanonical(variable, name))
+    if (isOurs(variable) && !desired && !variable.description.includes('Deprecated')) {
+      variable.description = `${STYLE_MARK} · Deprecated`
+      result.deprecatedManaged++
+    }
+  }
+  for (const variable of semVarsByName.values()) {
+    const desired = desiredSemantics.has(variable.name) || [...desiredSemantics].some((name) => hasCanonical(variable, name))
+    if (isOurs(variable) && !desired && !variable.description.includes('Deprecated')) {
+      variable.description = `${STYLE_MARK} · Deprecated`
+      result.deprecatedManaged++
+    }
+  }
+  for (const style of existingTextStyles) {
+    const desired = desiredText.has(style.name) || [...desiredText].some((name) => hasCanonical(style, name))
+    if (isOurs(style) && !desired && !style.description.includes('Deprecated')) {
+      style.description = `${STYLE_MARK} · Deprecated`
+      result.deprecatedManaged++
     }
   }
 
@@ -330,13 +360,34 @@ export async function applySystem(system: DesignSystem, options?: ApplyOptions):
   // `result`, not discard the whole ApplyResult the UI shows on Done.
   if (options?.rebindLayers ?? true) {
     try {
-      await rebindLayers(system, colorVars, semByPrimitive, tokenStyles, options?.mergeDeltaE ?? 2, !!options?.rebindAllPages, result)
+      await rebindLayers(
+        system,
+        colorVars,
+        semByPrimitive,
+        tokenStyles,
+        options?.mergeDeltaE ?? 2,
+        !!options?.rebindAllPages,
+        result,
+        onProgress,
+      )
     } catch (err) {
       result.errors.push(`Layer rebinding stopped early: ${errMsg(err)}. Tokens were still created.`)
     }
   }
 
   return result
+}
+
+function textStyleMatches(style: TextStyle, token: TextToken, fontName: FontName): boolean {
+  return (
+    style.fontName.family === fontName.family &&
+    style.fontName.style === fontName.style &&
+    style.fontSize === token.fontSize &&
+    JSON.stringify(style.lineHeight) === JSON.stringify(token.lineHeight) &&
+    JSON.stringify(style.letterSpacing) === JSON.stringify(token.letterSpacing) &&
+    String(style.textCase) === (token.textCase ?? 'ORIGINAL') &&
+    String(style.textDecoration) === (token.textDecoration ?? 'NONE')
+  )
 }
 
 export interface DocumentBindingSamples {
@@ -615,6 +666,7 @@ async function rebindLayers(
   mergeDeltaE: number,
   allPages: boolean,
   result: ApplyResult,
+  onProgress?: (progress: ApplyProgress) => void,
 ): Promise<void> {
   // Bind layers to the SEMANTIC variable when the primitive has one (the
   // published, user-facing token), else the primitive. alpha is parsed from the
@@ -635,8 +687,18 @@ async function rebindLayers(
 
   const pages = allPages ? figma.root.children : [figma.currentPage]
   if (allPages) await Promise.all(pages.map((p) => p.loadAsync()))
+  const pageNodes = pages.map((page) => ({ page, nodes: page.findAll(() => true) }))
+  const totalNodes = Math.max(
+    1,
+    pageNodes.reduce((sum, entry) => sum + entry.nodes.length, 0),
+  )
+  let doneNodes = 0
   for (const page of pages) {
-    await rebindPage(page, prims, tokenStyles, threshold, hasText, styleIds, result)
+    const nodes = pageNodes.find((entry) => entry.page === page)?.nodes ?? []
+    await rebindPage(nodes, prims, tokenStyles, threshold, hasText, styleIds, result, () => {
+      doneNodes++
+      if (doneNodes % 100 === 0 || doneNodes === totalNodes) onProgress?.({ phase: 'rebind', done: doneNodes, total: totalNodes })
+    })
   }
   await bindStylesToVariables(styleIds, prims, threshold, result)
 }
@@ -649,16 +711,18 @@ function styleIdOf(value: string | typeof figma.mixed): string | null {
 }
 
 async function rebindPage(
-  page: PageNode,
+  nodes: SceneNode[],
   prims: PrimEntry[],
   tokenStyles: { token: TextToken; styleId: string }[],
   threshold: number,
   hasText: boolean,
   styleIds: Set<string>,
   result: ApplyResult,
+  onNode?: () => void,
 ): Promise<void> {
   // Single page walk handles colors (fills + strokes) and text per node.
-  for (const node of page.findAll(() => true)) {
+  let processed = 0
+  for (const node of nodes) {
     if ('fills' in node && Array.isArray(node.fills)) {
       const sid = styleIdOf((node as GeometryMixin).fillStyleId)
       if (sid) {
@@ -709,6 +773,9 @@ async function rebindPage(
         result.errors.push(`rebind text "${node.name}": ${errMsg(err)}`)
       }
     }
+    processed++
+    onNode?.()
+    if (processed % 400 === 0) await new Promise((resolve) => setTimeout(resolve, 0))
   }
 }
 
@@ -740,15 +807,5 @@ async function bindStylesToVariables(styleIds: Set<string>, prims: PrimEntry[], 
     } catch (err) {
       result.errors.push(`bind style ${id}: ${errMsg(err)}`)
     }
-  }
-}
-
-function bindText(style: TextStyle, field: VariableBindableTextField, variable: Variable | undefined, result: ApplyResult) {
-  if (!variable) return
-  try {
-    style.setBoundVariable(field, variable)
-  } catch (err) {
-    // Binding is a nice-to-have; the literal value is already set.
-    result.errors.push(`bind ${style.name}.${field}: ${errMsg(err)}`)
   }
 }

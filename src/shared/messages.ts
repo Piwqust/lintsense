@@ -3,9 +3,12 @@
 
 import type {
   ApplyOptions,
+  ApplyProgress,
   ApplyResult,
   DesignSystem,
   Inventory,
+  LegacyTypographyCleanupPreview,
+  LegacyTypographyCleanupResult,
   MergeDocumentImpact,
   PluginSettings,
   PreviewResult,
@@ -19,6 +22,7 @@ import type {
 /** Messages sent from the UI iframe -> sandbox (code.ts). */
 export type UIToPlugin =
   | { type: 'scan'; scope?: ScanScope }
+  | { type: 'cancel-scan' }
   | { type: 'apply'; system: DesignSystem; options?: ApplyOptions }
   | { type: 'preview'; system: DesignSystem; options?: ApplyOptions; nonce?: number }
   | {
@@ -32,8 +36,10 @@ export type UIToPlugin =
   | { type: 'load-settings' }
   | { type: 'save-settings'; settings: PluginSettings }
   | { type: 'load-snapshots' }
-  | { type: 'save-snapshot'; system: DesignSystem }
+  | { type: 'save-snapshot'; system: DesignSystem; inventory?: Inventory; policyExceptionCount?: number }
   | { type: 'delete-snapshot'; id: string }
+  | { type: 'preview-legacy-typography-cleanup' }
+  | { type: 'apply-legacy-typography-cleanup'; ids: string[] }
   | { type: 'get-selection-count' }
   | { type: 'resize'; width: number; height: number }
   | { type: 'reveal'; target: 'primitives' | 'semantic' }
@@ -42,12 +48,16 @@ export type UIToPlugin =
 /** Messages sent from the sandbox (code.ts) -> UI iframe. */
 export type PluginToUI =
   | { type: 'inventory'; inventory: Inventory }
+  | { type: 'scan-cancelled' }
   | { type: 'apply-result'; result: ApplyResult; verify?: VerifySnapshot }
+  | { type: 'apply-progress'; progress: ApplyProgress }
   | { type: 'preview-result'; result: PreviewResult; nonce?: number }
   | { type: 'merge-impact-result'; suggestionId: string; result: MergeDocumentImpact; nonce: number }
   | { type: 'scan-progress'; done: number; total: number }
   | { type: 'settings'; settings: Partial<PluginSettings> | null }
   | { type: 'snapshots-result'; operation: SnapshotOperation; history: SnapshotHistory }
   | { type: 'snapshots-error'; operation: SnapshotOperation; code: SnapshotStorageErrorCode }
+  | { type: 'legacy-typography-cleanup-preview'; preview: LegacyTypographyCleanupPreview }
+  | { type: 'legacy-typography-cleanup-result'; result: LegacyTypographyCleanupResult }
   | { type: 'selection-count'; count: number }
   | { type: 'error'; message: string }

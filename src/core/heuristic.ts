@@ -406,12 +406,12 @@ export function buildHeuristicSystem(
     semanticColors.push({ name: uniqueName(group ? `${group}/${dashed}` : `palette/${dashed}`, usedRoles), alias: prim.name })
   }
 
-  // 4. font family primitives — one per DISTINCT family, keyed by the family's OWN
+  // 4. internal font-family lookup — one per DISTINCT family, keyed by the family's OWN
   // name (slugified). This is accurate (a sans font is never mislabeled "serif" or
   // "mono" by a name guess), deduped (one key per font — never sans+display both =
   // SF Pro), and STABLE across runs and scan order (the key depends only on the
   // family name), so re-applying reuses the same variables instead of piling up new
-  // ones. The key feeds `font/family/{key}`; token NAMES never include it (a
+  // ones. Token NAMES never include the lookup key (a
   // collision disambiguates with a neutral numeric suffix), so the "no raw font
   // name in a token name" rule still holds.
   const familyKeyOf = new Map<string, string>()

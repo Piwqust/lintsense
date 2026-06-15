@@ -76,7 +76,7 @@ STRUCTURE (two collections)
 - Never append numeric collision suffixes like "-2" to color primitives. If a step is already occupied, move to the nearest unused Tailwind step in that family.
 - Readable foreground roles such as text/link must meet WCAG AA 4.5:1 against background/canvas; when the first-picked primitive fails, choose a darker same-family primitive.
 
-TYPOGRAPHY (axes are primitives, never baked into names)
+TYPOGRAPHY (lookup axes are internal, never published as Variables or baked into names)
 - fontFamilies: [{key, value:"<family>"}]. The key is the family's OWN name, lowercased with non-alphanumerics turned to hyphens: "SF Pro" → "sf-pro", "Inter" → "inter", "PoetsenOne" → "poetsenone". EXACTLY one entry per distinct family — never two keys for the same family, and never invent classification labels like "serif"/"mono"/"display" (they guess the typeface category and are usually wrong).
 - fontWeights: [{key:"regular"|"medium"|"semibold"|"bold"|..., value:"<style>"}]
 - fontSizes: [{key:"xs"|"sm"|"md"|"lg"|"xl"|"2xl"|..., value:<px>}]
@@ -218,7 +218,7 @@ function validate(data: unknown): ParseResult {
   reportDupes(fontWeights, 'key', 'fontWeights')
   reportDupes(fontSizes, 'key', 'fontSizes')
   // Two keys pointing at the SAME font family (e.g. sans + display both "SF Pro")
-  // is the redundancy that bloats the font/family collection — one key per family.
+  // is redundant even in the internal lookup table — keep one key per family.
   reportDupes(fontFamilies, 'value', 'fontFamilies (same family under two keys)')
 
   const familyByKey = new Map(fontFamilies.map((f) => [String(f.key), String(f.value)]))

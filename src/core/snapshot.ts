@@ -1,15 +1,18 @@
 import type {
   DesignSystem,
   DesignSystemSnapshot,
+  Inventory,
   SnapshotAliasChange,
   SnapshotChangeRef,
   SnapshotDiff,
   SnapshotDomain,
   SnapshotHistory,
+  SnapshotInventoryState,
   SnapshotRenameChange,
   SnapshotStorageErrorCode,
   SnapshotValueChange,
 } from '../shared/types'
+import { buildSnapshotInventoryState } from './continuous'
 
 export const SNAPSHOT_STORAGE_KEY = 'lintsense.snapshots'
 export const SNAPSHOT_SCHEMA_VERSION = 1
@@ -133,6 +136,18 @@ function isDesignSystem(value: unknown): value is DesignSystem {
   return colorsValid && semanticsValid && stringAxesValid && numberAxesValid && textValid && suggestionsValid
 }
 
+function isSnapshotInventoryState(value: unknown): value is SnapshotInventoryState {
+  return (
+    isRecord(value) &&
+    typeof value.fingerprint === 'string' &&
+    isStringArray(value.colorFingerprints) &&
+    isStringArray(value.textFingerprints) &&
+    isFiniteNumber(value.colorCount) &&
+    isFiniteNumber(value.textCount) &&
+    isFiniteNumber(value.policyExceptionCount)
+  )
+}
+
 /** Copies only documented DesignSystem fields so unrelated data cannot enter snapshot UI state. */
 export function copySnapshotSystem(system: DesignSystem): DesignSystem {
   const copy: DesignSystem = {
@@ -207,6 +222,18 @@ function parseSnapshot(value: unknown): DesignSystemSnapshot | null {
     id: value.id,
     createdAt: value.createdAt,
     system: copySnapshotSystem(value.system),
+    ...(isSnapshotInventoryState(value.inventoryState)
+      ? {
+          inventoryState: {
+            fingerprint: value.inventoryState.fingerprint,
+            colorFingerprints: [...value.inventoryState.colorFingerprints],
+            textFingerprints: [...value.inventoryState.textFingerprints],
+            colorCount: value.inventoryState.colorCount,
+            textCount: value.inventoryState.textCount,
+            policyExceptionCount: value.inventoryState.policyExceptionCount,
+          },
+        }
+      : {}),
   }
 }
 
@@ -255,6 +282,8 @@ export function createSnapshot(
   system: DesignSystem,
   existing: readonly DesignSystemSnapshot[] = [],
   now: Date = new Date(),
+  inventory?: Inventory,
+  policyExceptionCount = 0,
 ): DesignSystemSnapshot {
   const createdAt = now.toISOString()
   return {
@@ -262,6 +291,7 @@ export function createSnapshot(
     id: nextSnapshotId(createdAt, existing),
     createdAt,
     system: copySnapshotSystem(system),
+    ...(inventory ? { inventoryState: buildSnapshotInventoryState(inventory, policyExceptionCount) } : {}),
   }
 }
 
@@ -277,14 +307,20 @@ export async function loadSnapshots(storage: SnapshotStorage): Promise<SnapshotS
   }
 }
 
-export async function saveSnapshot(storage: SnapshotStorage, system: DesignSystem, now: Date = new Date()): Promise<SnapshotStorageResult> {
+export async function saveSnapshot(
+  storage: SnapshotStorage,
+  system: DesignSystem,
+  now: Date = new Date(),
+  inventory?: Inventory,
+  policyExceptionCount = 0,
+): Promise<SnapshotStorageResult> {
   let history: SnapshotHistory
   try {
     history = parseSnapshotHistory(await storage.getAsync(SNAPSHOT_STORAGE_KEY))
   } catch {
     return { ok: false, code: 'read-failed' }
   }
-  const snapshot = createSnapshot(system, history.snapshots, now)
+  const snapshot = createSnapshot(system, history.snapshots, now, inventory, policyExceptionCount)
   const retained = retainNewestSnapshots([...history.snapshots, snapshot])
   try {
     await storage.setAsync(SNAPSHOT_STORAGE_KEY, retained)

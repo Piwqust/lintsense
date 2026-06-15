@@ -4,7 +4,24 @@
 // usage roles, sample locations, and the pages they appear on) and per-segment
 // typography tokens.
 
-import type { Inventory, RawColor, RawTextToken, ScanScope } from '../shared/types'
+import type {
+  ExistingColorVariable,
+  ExistingLibraryInventory,
+  ExistingTextStyle,
+  Inventory,
+  RawColor,
+  RawTextToken,
+  ScanScope,
+} from '../shared/types'
+
+const MANAGED_MARK = 'LintSense'
+
+export class ScanCancelledError extends Error {
+  constructor() {
+    super('Scan cancelled')
+    this.name = 'ScanCancelledError'
+  }
+}
 
 function channelToHex(value: number): string {
   return Math.round(value * 255)
@@ -72,7 +89,11 @@ function nodeContext(node: BaseNode): string[] {
 
 const PROGRESS_EVERY = 400
 
-export async function extractInventory(scope: ScanScope = 'page', onProgress?: (done: number, total: number) => void): Promise<Inventory> {
+export async function extractInventory(
+  scope: ScanScope = 'page',
+  onProgress?: (done: number, total: number) => void,
+  shouldCancel: () => boolean = () => false,
+): Promise<Inventory> {
   const colorMap = new Map<string, RawColor>()
   const typeMap = new Map<string, RawTextToken>()
   let colorSeq = 0
@@ -80,6 +101,16 @@ export async function extractInventory(scope: ScanScope = 'page', onProgress?: (
   let activePage = figma.currentPage.name
   let processed = 0
   let total = 0
+  const usedVariableIds = new Map<string, number>()
+  const usedTextStyleIds = new Map<string, number>()
+  let boundColorPaints = 0
+  let unboundColorPaints = 0
+  let boundTextSegments = 0
+  let unboundTextSegments = 0
+  const unboundColorSamples: string[] = []
+  const unboundTextSamples: string[] = []
+
+  const recordIdUsage = (map: Map<string, number>, id: string) => map.set(id, (map.get(id) ?? 0) + 1)
 
   function pushUnique(arr: string[], value: string, cap = 3) {
     if (value && arr.length < cap && !arr.includes(value)) arr.push(value)
@@ -122,6 +153,14 @@ export async function extractInventory(scope: ScanScope = 'page', onProgress?: (
     for (const paint of paints) {
       if (paint.visible === false) continue
       if (paint.type === 'SOLID') {
+        const variableId = paint.boundVariables?.color?.id
+        if (variableId) {
+          boundColorPaints++
+          recordIdUsage(usedVariableIds, variableId)
+        } else {
+          unboundColorPaints++
+          pushUnique(unboundColorSamples, sample, 8)
+        }
         addColor(rgbToHex(paint.color), (paint.opacity ?? 1) * mult, role, sample, contexts)
       } else if (
         paint.type === 'GRADIENT_LINEAR' ||
@@ -159,6 +198,7 @@ export async function extractInventory(scope: ScanScope = 'page', onProgress?: (
 
   async function processNodes(nodes: SceneNode[]) {
     for (const node of nodes) {
+      if (shouldCancel()) throw new ScanCancelledError()
       // A single malformed/deleted node (or a getStyledTextSegments throw) must
       // not abort the whole scan — skip it and keep going.
       try {
@@ -188,8 +228,16 @@ export async function extractInventory(scope: ScanScope = 'page', onProgress?: (
             'textCase',
             'textDecoration',
             'fills',
+            'textStyleId',
           ])
           for (const seg of segments) {
+            if (typeof seg.textStyleId === 'string' && seg.textStyleId) {
+              boundTextSegments++
+              recordIdUsage(usedTextStyleIds, seg.textStyleId)
+            } else {
+              unboundTextSegments++
+              pushUnique(unboundTextSamples, node.name, 8)
+            }
             if (Array.isArray(seg.fills)) {
               collectPaints(seg.fills, 'text', node.name, contexts, nodeAlpha)
             }
@@ -239,6 +287,7 @@ export async function extractInventory(scope: ScanScope = 'page', onProgress?: (
       if (onProgress && processed % PROGRESS_EVERY === 0) {
         onProgress(processed, total)
         await new Promise((r) => setTimeout(r, 0))
+        if (shouldCancel()) throw new ScanCancelledError()
       }
     }
   }
@@ -290,14 +339,102 @@ export async function extractInventory(scope: ScanScope = 'page', onProgress?: (
           ? ('empty_file' as const)
           : ('empty_page' as const)
       : undefined
+  const library = await inspectExistingLibrary(usedVariableIds, usedTextStyleIds)
 
   return {
-    meta: { pageName: figma.currentPage.name, nodesScanned, scope, pages: scannedPages, reason },
+    meta: {
+      pageName: figma.currentPage.name,
+      nodesScanned,
+      scope,
+      pages: scannedPages,
+      reason,
+      bindings: {
+        boundColorPaints,
+        unboundColorPaints,
+        boundTextSegments,
+        unboundTextSegments,
+        unboundColorSamples,
+        unboundTextSamples,
+      },
+    },
     colors,
     type,
+    library,
   }
 }
 
 function totalUsage(c: RawColor): number {
   return c.usage.fill + c.usage.stroke + c.usage.text
+}
+
+function managed(item: { description?: string }): boolean {
+  return (item.description ?? '').includes(MANAGED_MARK)
+}
+
+function canonicalName(item: { description?: string }): string | undefined {
+  return (item.description ?? '').match(/(?:^| · )Canonical: ([^·]+?)(?: · |$)/)?.[1]?.trim()
+}
+
+function valueText(value: VariableValue): string {
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return String(value)
+  if (value && typeof value === 'object' && 'type' in value && value.type === 'VARIABLE_ALIAS') return `alias:${value.id}`
+  if (value && typeof value === 'object' && 'r' in value && 'g' in value && 'b' in value) {
+    const color = value as RGBA
+    const base = rgbToHex(color)
+    return 'a' in color && color.a < 0.999 ? `${base}${channelToHex(color.a)}` : base
+  }
+  return ''
+}
+
+async function inspectExistingLibrary(
+  usedVariableIds: Map<string, number>,
+  usedTextStyleIds: Map<string, number>,
+): Promise<ExistingLibraryInventory> {
+  const colorVariables: ExistingColorVariable[] = []
+  const collections = await figma.variables.getLocalVariableCollectionsAsync()
+  for (const collection of collections) {
+    const modes = new Map(collection.modes.map((mode) => [mode.modeId, mode.name]))
+    for (const id of collection.variableIds) {
+      const variable = await figma.variables.getVariableByIdAsync(id)
+      if (!variable || variable.resolvedType !== 'COLOR') continue
+      const modeValues: Record<string, string> = {}
+      for (const [modeId, value] of Object.entries(variable.valuesByMode)) {
+        modeValues[modes.get(modeId) ?? modeId] = valueText(value)
+        if (value && typeof value === 'object' && 'type' in value && value.type === 'VARIABLE_ALIAS') {
+          usedVariableIds.set(value.id, (usedVariableIds.get(value.id) ?? 0) + 1)
+        }
+      }
+      colorVariables.push({
+        id: variable.id,
+        name: variable.name,
+        ...(canonicalName(variable) ? { canonicalName: canonicalName(variable) } : {}),
+        collection: collection.name,
+        managed: managed(variable),
+        hidden: variable.hiddenFromPublishing === true,
+        modeValues,
+        used: usedVariableIds.get(variable.id) ?? 0,
+      })
+    }
+  }
+
+  const textStyles: ExistingTextStyle[] = (await figma.getLocalTextStylesAsync()).map((style) => ({
+    id: style.id,
+    name: style.name,
+    ...(canonicalName(style) ? { canonicalName: canonicalName(style) } : {}),
+    managed: managed(style),
+    remote: style.remote,
+    fontFamily: style.fontName.family,
+    fontStyle: style.fontName.style,
+    fontSize: style.fontSize,
+    lineHeight: style.lineHeight,
+    letterSpacing: style.letterSpacing,
+    textCase: String(style.textCase),
+    textDecoration: String(style.textDecoration),
+    used: usedTextStyleIds.get(style.id) ?? 0,
+  }))
+
+  return {
+    colorVariables: colorVariables.sort((a, b) => a.collection.localeCompare(b.collection) || a.name.localeCompare(b.name)),
+    textStyles: textStyles.sort((a, b) => a.name.localeCompare(b.name)),
+  }
 }
