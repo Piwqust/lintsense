@@ -5,16 +5,16 @@ Init status: initialized
 ## Snapshot
 
 - Project name: LintSense
-- One-sentence idea: Turn colors and typography found in a Figma document into a reviewable, editable, and reusable design system.
+- One-sentence idea: Turn colors and typography found in a Figma document into compact color Variables and reusable Text Styles, then manage future drift.
 - Primary user: Figma designers and design-system maintainers working with inconsistent or legacy files.
 - Current milestone: v3 Design System Specialist and Manager.
-- Repository: `C:/Users/wheny/Desktop/CODE/LintSense_v2`, branch `v3-ds-specialist`.
+- Repository: `C:/Users/wheny/Desktop/CODE/LintSense_v2`.
 - GitHub: Intended repository is `https://github.com/Piwqust/lintsense.git`; no remote is configured in this worktree, and init does not change Git state.
-- Last updated: 2026-06-14
+- Last updated: 2026-06-15
 
 ## Product Intent
 
-LintSense scans a Figma page, selection, or file; extracts color and typography usage; proposes a coherent token system; and applies Figma variables and styles without forcing a manual inventory. It should help teams turn inconsistent source files into a maintainable design-system foundation while keeping the designer in control of naming, merging, themes, AI providers, and layer rebinding.
+LintSense scans a Figma page, selection, or file; extracts color and typography usage; proposes compact color Variables and literal Text Styles; and applies them without forcing a manual inventory. It should help teams turn inconsistent source files into a maintainable design-system foundation while keeping the designer in control of naming, merging, themes, optional AI review, and layer rebinding.
 
 ## Success Criteria
 
@@ -22,11 +22,14 @@ LintSense scans a Figma page, selection, or file; extracts color and typography 
 - Live AI works through supported direct providers, local OpenAI-compatible servers, or the optional loopback relay without storing or logging API keys.
 - Merge suggestions remain font-safe, explain their rationale, preview their impact, detect conflicts, and can be reversed before Apply.
 - The plugin exposes actionable token-health findings and can compare saved design-system snapshots.
+- A configurable growth policy limits token proliferation without destructive automatic changes.
+- A local deviation Inbox and optional compact AI review focus attention on unresolved semantic work.
 - Typecheck, lint, formatting, pure-logic tests, and production build pass before handoff.
 
 ## Non-Goals
 
 - Spacing, radius, effect, shadow, or gradient token extraction.
+- Publishing font family, weight, size, line height, or letter spacing as Figma Variables.
 - Importing and normalizing an existing external design system.
 - A hosted LintSense backend, account system, billing system, or cloud secret storage.
 - Expanding scan scope beyond the existing selection, page, and whole-file modes.
