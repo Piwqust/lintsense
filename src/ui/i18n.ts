@@ -82,6 +82,10 @@ const dict = {
   instantDraft: { en: 'Instant draft', ru: 'Черновик' },
   generateAI: { en: 'Generate with AI', ru: 'Сгенерировать с ИИ' },
   advancedAiDraft: { en: 'Advanced AI draft', ru: 'AI-черновик' },
+  advancedAiHint: {
+    en: 'Optional compatibility path for full-system generation. Change provider and model in Settings; API keys entered here stay in memory only.',
+    ru: 'Опциональный режим для генерации всей системы. Провайдер и модель меняются в настройках; введённые здесь API-ключи остаются только в памяти.',
+  },
 
   // 3. generate (AI)
   provider: { en: 'AI provider', ru: 'AI-провайдер' },
@@ -474,6 +478,11 @@ const dict = {
 
   // settings sheet
   secGeneration: { en: 'Generation', ru: 'Генерация' },
+  secAi: { en: 'AI settings', ru: 'Настройки ИИ' },
+  aiSettingsHint: {
+    en: 'Provider and model preferences live here. API keys stay session-only on the advanced AI draft screen.',
+    ru: 'Провайдер и модель настраиваются здесь. API-ключи остаются только в сессии на экране AI-черновика.',
+  },
   secNaming: { en: 'Naming scale', ru: 'Шкала имён' },
   scaleLabel: { en: 'Color scale', ru: 'Шкала цветов' },
   neutralFamilyLabel: { en: 'Neutral family', ru: 'Семейство нейтральных' },

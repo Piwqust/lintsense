@@ -943,6 +943,14 @@ function SettingsSheet(props: {
 }) {
   const { t, settings, set, onCopy, onReset } = props
   const setPolicy = <K extends keyof TokenPolicy>(key: K, value: TokenPolicy[K]) => set('policy', { ...settings.policy, [key]: value })
+  const settingsProvider = settings.provider
+  const settingsLiveProvider = (settingsProvider === 'copy-paste' ? 'anthropic' : settingsProvider) as LiveProvider
+  const settingsProviderMeta = PROVIDER_CAPABILITIES[settingsLiveProvider]
+  const settingsCurrentModel = modelFor(settingsLiveProvider, settings)
+  const settingsLocalBaseUrl = normalizeLocalBaseUrl(settings.baseUrl)
+  const settingsAnthropicModel = (ANTHROPIC_MODELS as readonly string[]).includes(settingsCurrentModel)
+    ? settingsCurrentModel
+    : DEFAULT_ANTHROPIC_MODEL
   return (
     <>
       <div className="body">
@@ -960,6 +968,63 @@ function SettingsSheet(props: {
         </div>
         <p className="hint">{t('applyToLayersHint')}</p>
         <p className="hint">{t('createStylesHint')}</p>
+
+        <Section>{t('secAi')}</Section>
+        <div className="card">
+          <Row label={t('provider')}>
+            <Select
+              value={settingsProvider}
+              onChange={(provider) => set('provider', provider)}
+              options={PROVIDERS.map((provider) => ({ value: provider, label: t(`prov_${provider}` as StringKey) }))}
+            />
+          </Row>
+          {settingsProvider === 'local' && (
+            <>
+              <Row label={t('baseUrl')}>
+                <Select
+                  options={[
+                    ...(!settingsLocalBaseUrl && settings.baseUrl ? [{ value: settings.baseUrl, label: t('localServerUnsupported') }] : []),
+                    { value: LOCAL_BASE_URLS[0], label: t('localServerOllama') },
+                    { value: LOCAL_BASE_URLS[1], label: t('localServerLmStudio') },
+                  ]}
+                  value={settingsLocalBaseUrl ?? settings.baseUrl}
+                  onChange={(value) => set('baseUrl', value)}
+                />
+              </Row>
+              <Row label={t('model')}>
+                <Field
+                  value={settingsCurrentModel}
+                  placeholder={t('localModelPlaceholder')}
+                  ariaLabel={t('model')}
+                  onChange={(value) => writeProviderModel(settings, set, 'local', value)}
+                />
+              </Row>
+            </>
+          )}
+          {settingsProvider === 'anthropic' && (
+            <Row label={t('model')}>
+              <Select
+                options={ANTHROPIC_MODELS.map((model) => ({ value: model, label: model }))}
+                value={settingsAnthropicModel}
+                onChange={(value) => writeProviderModel(settings, set, 'anthropic', value)}
+              />
+            </Row>
+          )}
+          {settingsProvider !== 'copy-paste' && settingsProvider !== 'local' && settingsProvider !== 'anthropic' && (
+            <Row label={t('model')}>
+              <Field
+                value={settingsCurrentModel}
+                placeholder={settingsProviderMeta.defaultModel}
+                ariaLabel={t('model')}
+                onChange={(value) => writeProviderModel(settings, set, settingsLiveProvider, value)}
+              />
+            </Row>
+          )}
+        </div>
+        <p className="hint">{t('aiSettingsHint')}</p>
+        {settingsProvider !== 'copy-paste' && settingsProvider !== 'local' && settingsProvider !== 'anthropic' && (
+          <p className="hint">{settingsProviderMeta.models.join(' · ')}</p>
+        )}
 
         <Section>{t('policySettingsTitle')}</Section>
         <div className="card">
@@ -1531,6 +1596,10 @@ function Generate(props: {
   return (
     <>
       <div className="body">
+        <Section>{t('advancedAiDraft')}</Section>
+        <p className="hint" style={{ marginTop: 0, marginBottom: 10 }}>
+          {t('advancedAiHint')}
+        </p>
         <Section>{t('provider')}</Section>
         <div className="provider-grid">
           {PROVIDERS.map((p) => (
