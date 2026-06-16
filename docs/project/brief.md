@@ -9,8 +9,8 @@ Init status: initialized
 - Primary user: Figma designers and design-system maintainers working with inconsistent or legacy files.
 - Current milestone: v3 Design System Specialist and Manager.
 - Repository: `C:/Users/wheny/Desktop/CODE/LintSense_v2`.
-- GitHub: Intended repository is `https://github.com/Piwqust/lintsense.git`; no remote is configured in this worktree, and init does not change Git state.
-- Last updated: 2026-06-15
+- GitHub: `origin` is configured as `https://github.com/Piwqust/lintsense.git`; pushing or creating GitHub resources still requires human approval.
+- Last updated: 2026-06-16
 
 ## Product Intent
 
@@ -39,7 +39,7 @@ LintSense scans a Figma page, selection, or file; extracts color and typography 
 
 Primary workflow:
 
-- Scan a Figma document, review extracted colors and typography, generate or draft a system, refine names/themes/merges, apply variables and styles, and optionally rebind layers.
+- Scan a Figma document, review extracted colors and typography, triage deviations, refine names/themes/merges, apply Variables and Text Styles, and optionally rebind layers.
 
 Secondary workflows:
 
@@ -153,6 +153,7 @@ Implemented slices:
 
 Remaining release work:
 
+- Complete Feature 08, the Mobbin-backed UI redesign that turns the plugin into a persistent manager workspace.
 - Execute the approved human Figma and live-provider walkthroughs.
 - Keep publication, remotes, pushes, and deployment as separate approvals.
 
@@ -168,7 +169,7 @@ Automated checks:
 
 Manual walkthrough expectations:
 
-- Import `manifest.json` in Figma desktop and exercise scan, generate, refine, apply, export, provider error handling, and relay health against a disposable test file.
+- Import `manifest.json` in Figma desktop and exercise scan, Overview, Inbox, Library, Changes, Apply, export, provider error handling where relevant, and relay health only when explicitly approved.
 
 Definition of done:
 
