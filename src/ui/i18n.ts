@@ -8,6 +8,16 @@ const dict = {
   settings: { en: 'Settings', ru: 'Настройки' },
   rescan: { en: 'Start over', ru: 'Заново' },
   back: { en: 'Back', ru: 'Назад' },
+  workspaceNav: { en: 'Workspace navigation', ru: 'Навигация рабочего пространства' },
+  routeOverview: { en: 'Overview', ru: 'Обзор' },
+  routeInbox: { en: 'Inbox', ru: 'Инбокс' },
+  routeLibrary: { en: 'Library', ru: 'Библиотека' },
+  routeChanges: { en: 'Changes', ru: 'Изменения' },
+  workspaceFound: { en: 'Found {n}', ru: 'Найдено {n}' },
+  workspaceConsolidated: { en: 'Consolidated {n}', ru: 'Собрано {n}' },
+  workspaceApplied: { en: 'Applied {n}', ru: 'Применено {n}' },
+  workspaceStaged: { en: 'Staged draft', ru: 'Черновик готов' },
+  openChanges: { en: 'Review changes', ru: 'Проверить изменения' },
 
   // step rail
   stepScan: { en: 'Scan', ru: 'Скан' },
@@ -69,6 +79,7 @@ const dict = {
   noMerges: { en: 'No near-duplicate tokens found.', ru: 'Дубликатов не найдено.' },
   instantDraft: { en: 'Instant draft', ru: 'Черновик' },
   generateAI: { en: 'Generate with AI', ru: 'Сгенерировать с ИИ' },
+  advancedAiDraft: { en: 'Advanced AI draft', ru: 'AI-черновик' },
 
   // 3. generate (AI)
   provider: { en: 'AI provider', ru: 'AI-провайдер' },
@@ -206,6 +217,22 @@ const dict = {
   primitivesHint: { en: 'Raw color values, named on the Tailwind scale.', ru: 'Сырые значения цветов по шкале Tailwind.' },
   exportDtcg: { en: 'Export DTCG', ru: 'Экспорт DTCG' },
   applyTitle: { en: 'Apply', ru: 'Применение' },
+  changePlanTitle: { en: 'Change plan', ru: 'План изменений' },
+  changePlanHint: {
+    en: 'A compact summary of the staged draft before it writes anything to the Figma file.',
+    ru: 'Короткая сводка черновика перед записью в файл Figma.',
+  },
+  changeRenames: { en: 'Renames', ru: 'Переименования' },
+  changeAliases: { en: 'Alias overrides', ru: 'Переназначения алиасов' },
+  changeMerges: { en: 'Merges', ru: 'Слияния' },
+  changeInbox: { en: 'Visible inbox items', ru: 'Открытые пункты инбокса' },
+  changePolicy: { en: 'Policy findings', ru: 'Замечания политики' },
+  changeValidation: { en: 'Validation blockers', ru: 'Блокеры валидации' },
+  changeRebind: { en: 'Layer rebindings', ru: 'Перепривязки слоёв' },
+  changeBlocked: {
+    en: 'Apply is blocked until validation issues are fixed.',
+    ru: 'Apply заблокирован, пока не исправлены ошибки валидации.',
+  },
   // theme modes
   themeLabel: { en: 'Theme', ru: 'Тема' },
   themeSingle: { en: 'Single', ru: 'Одна' },

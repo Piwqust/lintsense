@@ -95,10 +95,12 @@ import {
   Specimen,
   SparkIcon,
   Stepper,
-  StepRail,
   Toggle,
 } from './ui/components'
 import { makeT, type Locale, type StringKey, type Translator } from './ui/i18n'
+import { buildDraftChangeSet, type DraftChangeSet } from './ui/model/changeSet'
+import { selectManagerBadges, selectTransformationCounts } from './ui/state/selectors'
+import type { WorkspaceRoute } from './ui/state/workspace'
 
 function post(message: UIToPlugin): void {
   parent.postMessage({ pluginMessage: message }, '*')
@@ -135,7 +137,13 @@ const KEY_ROLES: KeyRole[] = ['brand', 'background', 'text']
 // Four rail nodes; `done` maps past the last so every step reads complete. The
 // Generate step hosts the AI prompt; Instant draft skips it straight to Refine
 // (so Generate then reads as done — the rail never lies).
-const STAGE_INDEX: Record<Stage, number> = { scan: 0, review: 1, generate: 2, refine: 3, done: 4 }
+const MANAGER_ROUTES: WorkspaceRoute[] = ['overview', 'inbox', 'library', 'changes']
+const MANAGER_ROUTE_LABELS: Record<WorkspaceRoute, StringKey> = {
+  overview: 'routeOverview',
+  inbox: 'routeInbox',
+  library: 'routeLibrary',
+  changes: 'routeChanges',
+}
 
 interface MergeImpactView {
   key: string
@@ -184,6 +192,7 @@ function redactSettings(settings: PluginSettings): PluginSettings {
 function App() {
   const [showSettings, setShowSettings] = useState(false)
   const [stage, setStage] = useState<Stage>('scan')
+  const [route, setRoute] = useState<WorkspaceRoute>('overview')
   const [scope, setScope] = useState<ScanScope>('page')
   const [selCount, setSelCount] = useState(0)
   const [settings, setSettings] = useState<PluginSettings>(DEFAULTS)
@@ -263,6 +272,7 @@ function App() {
         setKeyColors(suggestKeyColors(msg.inventory))
         setError(null)
         setStage('review')
+        setRoute('overview')
         // remember last-run counts for the landing
         set('lastColors', msg.inventory.colors.length)
         set('lastType', msg.inventory.type.length)
@@ -276,6 +286,7 @@ function App() {
         setResult(msg.result)
         setVerify(msg.verify ?? null)
         setStage('done')
+        setRoute('changes')
       } else if (msg.type === 'settings') {
         // Ignore a late/duplicate load that would clobber edits made meanwhile.
         if (loadedRef.current) return
@@ -471,7 +482,43 @@ function App() {
     mergeImpactRequestsRef.current = {}
   }, [settings.rebindLayers, settings.mergeDeltaE, inventory?.meta.scope])
 
+  const finalIssues = useMemo(() => (finalSystem ? validateSystem(finalSystem) : []), [finalSystem])
+  const managerPolicyReport = useMemo(
+    () => (finalSystem ? evaluateTokenPolicy(finalSystem, settings.policy) : null),
+    [finalSystem, settings.policy],
+  )
+  const managerDeviationInbox = useMemo(
+    () =>
+      finalSystem && inventory && managerPolicyReport
+        ? buildDeviationInbox(finalSystem, inventory, settings.deviationResolutions, managerPolicyReport)
+        : null,
+    [finalSystem, inventory, settings.deviationResolutions, managerPolicyReport],
+  )
+  const managerCounts = useMemo(
+    () => selectTransformationCounts(inventory, finalSystem ?? system, result),
+    [inventory, finalSystem, system, result],
+  )
+  const managerBadges = useMemo(
+    () => selectManagerBadges(managerDeviationInbox, managerPolicyReport, preview),
+    [managerDeviationInbox, managerPolicyReport, preview],
+  )
+  const draftChangeSet = useMemo(
+    () =>
+      buildDraftChangeSet({
+        renames,
+        aliasOverrides,
+        requestedMergeIds,
+        appliedMergeIds,
+        visibleDeviationCount: managerDeviationInbox?.visible.length ?? 0,
+        activePolicyFindingCount: managerPolicyReport?.findings.filter((finding) => !finding.excepted).length ?? 0,
+        validationIssueCount: finalIssues.length,
+        preview,
+      }),
+    [renames, aliasOverrides, requestedMergeIds, appliedMergeIds, managerDeviationInbox, managerPolicyReport, finalIssues.length, preview],
+  )
+
   function scan() {
+    setRoute('overview')
     setBusy(true)
     setError(null)
     setScanProgress(null)
@@ -518,12 +565,14 @@ function App() {
     setRenames({ prim: {}, sem: {}, text: {} })
     setAliasOverrides({ light: {}, dark: {} })
     setStage('refine')
+    setRoute('library')
   }
   function apply() {
     if (!finalSystem) return
     setApplyStarted(true)
     setApplyProgress(null)
     setBusy(true)
+    setRoute('changes')
     post({
       type: 'apply',
       system: finalSystem,
@@ -556,6 +605,7 @@ function App() {
   }
   function reset() {
     setStage('scan')
+    setRoute('overview')
     setInventory(null)
     setGroups([])
     setKeyColors({})
@@ -603,7 +653,16 @@ function App() {
     post({ type: 'delete-snapshot', id })
   }
 
-  const railSteps = [t('stepScan'), t('stepReview'), t('stepGenerate'), t('stepRefine')]
+  const activeRoute: WorkspaceRoute = stage === 'done' ? 'changes' : route
+  const enabledRoutes = useMemo(() => {
+    if (stage === 'review') return new Set<WorkspaceRoute>(['overview'])
+    if (stage === 'refine' || stage === 'done') return new Set<WorkspaceRoute>(MANAGER_ROUTES)
+    return new Set<WorkspaceRoute>()
+  }, [stage])
+  const selectRoute = (nextRoute: WorkspaceRoute) => {
+    if (!enabledRoutes.has(nextRoute)) return
+    setRoute(nextRoute)
+  }
 
   return (
     <div className="app">
@@ -651,8 +710,18 @@ function App() {
         />
       ) : (
         <>
-          <StepRail steps={railSteps} current={STAGE_INDEX[stage]} />
-          <div className="stage-enter" key={stage} style={{ display: 'contents' }}>
+          {(stage === 'review' || stage === 'refine' || stage === 'done') && (
+            <ManagerNav
+              t={t}
+              active={activeRoute}
+              enabled={enabledRoutes}
+              badges={managerBadges}
+              counts={managerCounts}
+              applied={stage === 'done'}
+              onSelect={selectRoute}
+            />
+          )}
+          <div className="stage-enter" key={`${stage}:${activeRoute}`} style={{ display: 'contents' }}>
             {stage === 'scan' && (
               <Scan
                 t={t}
@@ -684,7 +753,10 @@ function App() {
                 setActiveRole={setActiveRole}
                 onAssignColor={assignKeyColor}
                 onInstant={instantDraft}
-                onGenerateAI={() => setStage('generate')}
+                onGenerateAI={() => {
+                  setStage('generate')
+                  setRoute('overview')
+                }}
               />
             )}
             {stage === 'generate' && inventory && (
@@ -697,13 +769,17 @@ function App() {
                 credentials={credentials}
                 setCredential={(provider, value) => setCredentials((current) => ({ ...current, [provider]: value }))}
                 keyHexes={keyHexes}
-                onBack={() => setStage('review')}
+                onBack={() => {
+                  setStage('review')
+                  setRoute('overview')
+                }}
                 onParsed={finalize}
               />
             )}
             {stage === 'refine' && system && displaySystem && finalSystem && inventory && (
               <Refine
                 t={t}
+                route={activeRoute}
                 base={curatedMergeBase ?? system}
                 canonicalSystem={themedSystem ?? system}
                 system={displaySystem}
@@ -725,6 +801,7 @@ function App() {
                 busy={busy}
                 applyProgress={applyProgress}
                 mergeControlsSealed={applyStarted}
+                draftChangeSet={draftChangeSet}
                 snapshotHistory={snapshotHistory}
                 cleanupPreview={cleanupPreview}
                 cleanupResult={cleanupResult}
@@ -738,7 +815,11 @@ function App() {
                   setCleanupPending(true)
                   post({ type: 'apply-legacy-typography-cleanup', ids })
                 }}
-                onBack={() => setStage('review')}
+                onOpenRoute={setRoute}
+                onBack={() => {
+                  setStage('review')
+                  setRoute('overview')
+                }}
                 onApply={apply}
               />
             )}
@@ -758,7 +839,10 @@ function App() {
                 onSaveSnapshot={saveCurrentSnapshot}
                 onDeleteSnapshot={removeSnapshot}
                 onReset={reset}
-                onBack={() => setStage('refine')}
+                onBack={() => {
+                  setStage('refine')
+                  setRoute('changes')
+                }}
               />
             )}
           </div>
@@ -769,7 +853,56 @@ function App() {
   )
 }
 
-/** Bottom-right drag handle → figma.ui.resize via the sandbox. */
+function ManagerNav(props: {
+  t: Translator
+  active: WorkspaceRoute
+  enabled: Set<WorkspaceRoute>
+  badges: ReturnType<typeof selectManagerBadges>
+  counts: ReturnType<typeof selectTransformationCounts>
+  applied: boolean
+  onSelect: (route: WorkspaceRoute) => void
+}) {
+  const { t, active, enabled, badges, counts, applied, onSelect } = props
+  const found = counts.foundColors + counts.foundTextStyles
+  const consolidated = counts.proposedColorPrimitives + counts.proposedSemanticColors + counts.proposedTextStyles
+  const appliedCount = (counts.appliedVariables ?? 0) + (counts.appliedTextStyles ?? 0)
+  const badgeFor = (item: WorkspaceRoute) => {
+    if (item === 'inbox') return badges.inbox
+    if (item === 'library') return consolidated
+    if (item === 'changes') return applied ? appliedCount : badges.changes
+    return found
+  }
+  return (
+    <div className="manager">
+      <nav className="manager-nav" aria-label={t('workspaceNav')}>
+        {MANAGER_ROUTES.map((item) => {
+          const disabled = !enabled.has(item)
+          const badge = badgeFor(item)
+          return (
+            <button
+              key={item}
+              type="button"
+              className={`manager-tab${active === item ? ' active' : ''}`}
+              disabled={disabled}
+              aria-current={active === item ? 'page' : undefined}
+              onClick={() => onSelect(item)}
+            >
+              <span>{t(MANAGER_ROUTE_LABELS[item])}</span>
+              {badge > 0 && <span className="manager-badge">{badge}</span>}
+            </button>
+          )
+        })}
+      </nav>
+      <div className="workspace-strip" aria-live="polite">
+        <span>{t('workspaceFound', { n: found })}</span>
+        <span>{t('workspaceConsolidated', { n: consolidated })}</span>
+        <span>{applied ? t('workspaceApplied', { n: appliedCount }) : t('workspaceStaged')}</span>
+      </div>
+    </div>
+  )
+}
+
+/** Bottom-right drag handle -> figma.ui.resize via the sandbox. */
 function ResizeGrip() {
   function onDown(e: React.MouseEvent) {
     e.preventDefault()
@@ -1254,12 +1387,12 @@ function Review(props: {
         )}
       </div>
       <div className="footer">
-        <button className="btn" onClick={onInstant}>
+        <button className="btn-primary" onClick={onInstant}>
           {t('instantDraft')}
         </button>
-        <button className="btn-primary" onClick={onGenerateAI}>
+        <button className="btn-ghost" onClick={onGenerateAI}>
           <SparkIcon size={12} />
-          {t('generateAI')}
+          {t('advancedAiDraft')}
         </button>
       </div>
     </>
@@ -2356,6 +2489,40 @@ function AiReviewPanel(props: {
   )
 }
 
+function ChangePlanPanel({ t, changeSet }: { t: Translator; changeSet: DraftChangeSet }) {
+  const mergeCount = Math.max(changeSet.requestedMergeCount, changeSet.appliedMergeCount)
+  const rows: { key: StringKey; value: number }[] = [
+    { key: 'changeRenames', value: changeSet.renameCount },
+    { key: 'changeAliases', value: changeSet.aliasOverrideCount },
+    { key: 'changeMerges', value: mergeCount },
+    { key: 'changeInbox', value: changeSet.visibleDeviationCount },
+    { key: 'changePolicy', value: changeSet.activePolicyFindingCount },
+    { key: 'changeValidation', value: changeSet.validationIssueCount },
+    { key: 'changeRebind', value: changeSet.previewRebindCount },
+  ]
+  return (
+    <div className="change-plan">
+      <Section>{t('changePlanTitle')}</Section>
+      <p className="hint" style={{ marginTop: 0 }}>
+        {t('changePlanHint')}
+      </p>
+      <div className="preflight">
+        {rows.map((row) => (
+          <div className="stat" key={row.key}>
+            <span className="k">{t(row.key)}</span>
+            <span className="v">{row.value}</span>
+          </div>
+        ))}
+      </div>
+      {changeSet.hasBlockers && (
+        <div className="banner" style={{ marginTop: 8, textAlign: 'left' }}>
+          {t('changeBlocked')}
+        </div>
+      )}
+    </div>
+  )
+}
+
 // --- 4. Refine --------------------------------------------------------------
 
 type RefineTab = 'semantic' | 'colors' | 'type'
@@ -2393,6 +2560,7 @@ function NameIdeasButton({ open, onClick }: { open: boolean; onClick: () => void
 
 function Refine(props: {
   t: Translator
+  route: WorkspaceRoute
   base: DesignSystem // current curated pre-merge system for card visuals/dry-runs
   canonicalSystem: DesignSystem // pre-rename names used by overlay state
   system: DesignSystem // current curated + merged system
@@ -2414,6 +2582,7 @@ function Refine(props: {
   busy: boolean
   applyProgress: ApplyProgress | null
   mergeControlsSealed: boolean
+  draftChangeSet: DraftChangeSet
   snapshotHistory: SnapshotHistory | null
   cleanupPreview: LegacyTypographyCleanupPreview | null
   cleanupResult: LegacyTypographyCleanupResult | null
@@ -2421,11 +2590,13 @@ function Refine(props: {
   onResolveDeviation: (item: Deviation, action: Extract<DeviationAction, 'accept' | 'map' | 'merge'>) => void
   onPreviewCleanup: () => void
   onApplyCleanup: (ids: string[]) => void
+  onOpenRoute: (route: WorkspaceRoute) => void
   onBack: () => void
   onApply: () => void
 }) {
   const {
     t,
+    route,
     base,
     canonicalSystem,
     system,
@@ -2447,6 +2618,7 @@ function Refine(props: {
     busy,
     applyProgress,
     mergeControlsSealed,
+    draftChangeSet,
     snapshotHistory,
     cleanupPreview,
     cleanupResult,
@@ -2454,6 +2626,7 @@ function Refine(props: {
     onResolveDeviation,
     onPreviewCleanup,
     onApplyCleanup,
+    onOpenRoute,
     onBack,
     onApply,
   } = props
@@ -2561,355 +2734,401 @@ function Refine(props: {
   return (
     <>
       <div className="body">
-        <div className="collections">
-          <div className="coll">
-            <div className="k">
-              <span className="dot" style={{ width: 8, height: 8, background: 'var(--faint)', border: 'none' }} /> {t('collPrimitives')}
+        {route === 'overview' && (
+          <>
+            <div className="collections">
+              <div className="coll">
+                <div className="k">
+                  <span className="dot" style={{ width: 8, height: 8, background: 'var(--faint)', border: 'none' }} /> {t('collPrimitives')}
+                </div>
+                <div className="v">{system.colorPrimitives.length}</div>
+                <div className="sub">{settings.hidePrimitives ? t('hidden') : t('visible')}</div>
+              </div>
+              <div className="coll">
+                <div className="k">
+                  <span className="dot" style={{ width: 8, height: 8, background: 'var(--accent)', border: 'none' }} /> {t('collSemantic')}
+                </div>
+                <div className="v">{system.semanticColors.length + system.textTokens.length}</div>
+                <div className="sub">{t('collSemanticSub', { c: system.semanticColors.length, t: system.textTokens.length })}</div>
+              </div>
             </div>
-            <div className="v">{system.colorPrimitives.length}</div>
-            <div className="sub">{settings.hidePrimitives ? t('hidden') : t('visible')}</div>
-          </div>
-          <div className="coll">
-            <div className="k">
-              <span className="dot" style={{ width: 8, height: 8, background: 'var(--accent)', border: 'none' }} /> {t('collSemantic')}
-            </div>
-            <div className="v">{system.semanticColors.length + system.textTokens.length}</div>
-            <div className="sub">{t('collSemanticSub', { c: system.semanticColors.length, t: system.textTokens.length })}</div>
-          </div>
-        </div>
-        {suggestions.length > 0 && (
-          <details
-            className="merges-details optimization"
-            open={showMerges}
-            onToggle={(e) => setShowMerges((e.target as HTMLDetailsElement).open)}
-          >
-            <summary>
-              <span>
-                <b>{t('optimizationTitle')}</b>
-                <small>{t('optimizationSummary', { raw: inventory.type.length, result: system.textTokens.length })}</small>
-              </span>
-              <span className="optimization-count">
-                {mergesOn}/{suggestions.length}
-              </span>
-            </summary>
-            <SuggestionPanel
-              embedded
-              t={t}
-              base={base}
-              suggestions={suggestions}
-              accepted={accepted}
-              onToggle={onToggleMerge}
-              impacts={mergeImpacts}
-              onRequestImpact={onRequestMergeImpact}
-              sealed={mergeControlsSealed}
-            />
-          </details>
-        )}
-        {busy && (
-          <div style={{ marginBottom: 10 }}>
-            <ProgressBar />
-            {applyProgress && (
-              <div className="hint" style={{ marginTop: 6, textAlign: 'center' }}>
-                {t('applyProgress', {
-                  phase: applyProgress.phase === 'tokens' ? t('applyProgressTokens') : t('applyProgressRebind'),
-                  done: applyProgress.done,
-                  total: applyProgress.total,
-                })}
+            {suggestions.length > 0 && (
+              <details
+                className="merges-details optimization"
+                open={showMerges}
+                onToggle={(e) => setShowMerges((e.target as HTMLDetailsElement).open)}
+              >
+                <summary>
+                  <span>
+                    <b>{t('optimizationTitle')}</b>
+                    <small>{t('optimizationSummary', { raw: inventory.type.length, result: system.textTokens.length })}</small>
+                  </span>
+                  <span className="optimization-count">
+                    {mergesOn}/{suggestions.length}
+                  </span>
+                </summary>
+                <SuggestionPanel
+                  embedded
+                  t={t}
+                  base={base}
+                  suggestions={suggestions}
+                  accepted={accepted}
+                  onToggle={onToggleMerge}
+                  impacts={mergeImpacts}
+                  onRequestImpact={onRequestMergeImpact}
+                  sealed={mergeControlsSealed}
+                />
+              </details>
+            )}
+            {busy && (
+              <div style={{ marginBottom: 10 }}>
+                <ProgressBar />
+                {applyProgress && (
+                  <div className="hint" style={{ marginTop: 6, textAlign: 'center' }}>
+                    {t('applyProgress', {
+                      phase: applyProgress.phase === 'tokens' ? t('applyProgressTokens') : t('applyProgressRebind'),
+                      done: applyProgress.done,
+                      total: applyProgress.total,
+                    })}
+                  </div>
+                )}
               </div>
             )}
-          </div>
+            <HealthPanel t={t} report={health} placement="refine" />
+            <PolicyPanel t={t} report={policyReport} policy={settings.policy} onPolicyChange={(policy) => set('policy', policy)} />
+            <ContinuousManagerPanel t={t} report={continuous} />
+            <ReconciliationPanel t={t} report={reconciliation} />
+          </>
         )}
-        <HealthPanel t={t} report={health} placement="refine" />
-        <PolicyPanel t={t} report={policyReport} policy={settings.policy} onPolicyChange={(policy) => set('policy', policy)} />
-        <ContinuousManagerPanel t={t} report={continuous} />
-        <ReconciliationPanel t={t} report={reconciliation} />
-        <DeviationInboxPanel
-          t={t}
-          inbox={deviationInbox}
-          onOpen={(target) => {
-            if (target === 'colors' || target === 'type' || target === 'semantic') setTab(target)
-          }}
-          onDismiss={(item) => set('deviationResolutions', dismissDeviation(settings.deviationResolutions, item))}
-          onRestoreAll={() => set('deviationResolutions', [])}
-          onResolve={onResolveDeviation}
-          onApproveException={(item, reason) => {
-            const finding = policyReport.findings.find((entry) => entry.id === item.policyFindingId)
-            if (finding) set('policy', addPolicyException(settings.policy, finding.rule, finding.target, reason))
-          }}
-        />
-        <AiReviewPanel
-          t={t}
-          plan={aiReviewPlan}
-          settings={settings}
-          credentials={credentials}
-          onCache={(decisions) => set('aiReviewCache', cacheAiReviewDecisions(settings.aiReviewCache, aiReviewPlan, decisions))}
-          onApply={(decisions) => {
-            for (const decision of decisions) {
-              if (decision.action !== 'assign' || !decision.target) continue
-              const current = decision.id.replace(/^semantic:/, '')
-              onRename('sem', canonicalName('sem', current), decision.target)
-            }
-          }}
-        />
-        <LegacyCleanupPanel
-          t={t}
-          preview={cleanupPreview}
-          result={cleanupResult}
-          pending={cleanupPending}
-          onPreview={onPreviewCleanup}
-          onApply={onApplyCleanup}
-        />
-
-        <Segmented
-          value={tab}
-          onChange={setTab}
-          options={[
-            { label: t('semantic'), value: 'semantic' },
-            { label: t('primitives'), value: 'colors' },
-            { label: t('type'), value: 'type' },
-          ]}
-        />
-        <div style={{ height: 12 }} />
-
-        {tab === 'semantic' &&
-          (system.semanticColors.length === 0 ? (
-            <p className="hint">{t('noSemantic')}</p>
-          ) : (
-            <>
-              {hasDark && (
-                <div style={{ marginBottom: 10 }}>
-                  <Segmented
-                    value={activeMode}
-                    onChange={setActiveMode}
-                    options={[
-                      { label: t('modeLight'), value: 'light' },
-                      { label: t('modeDark'), value: 'dark' },
-                    ]}
-                  />
-                  <p className="hint" style={{ marginTop: 6 }}>
-                    {t('modeEditHint')}
-                  </p>
-                </div>
-              )}
-              {semByCat.map(([cat, items]) => (
-                <div key={cat}>
-                  <div className="role-cat">{cat}</div>
-                  {items.map(({ s, i }) => {
-                    // Only check roles that actually sit on the canvas background;
-                    // "on-*" / inverse roles pair with other surfaces, so a check
-                    // against the canvas would be misleading.
-                    const isText = /^(text|icon)\//.test(s.name) && !/\/on-|inverse/.test(s.name)
-                    const alias = aliasFor(s)
-                    const ratio = contrastRatio(valueOf(alias), bg)
-                    const key = `sem:${s.name}`
-                    return (
-                      <div key={i}>
-                        <div className="token-row">
-                          <span className="dot" style={{ background: valueOf(alias) }} />
-                          <input
-                            className={`name-input${issueFor('semantic', i) ? ' bad' : ''}`}
-                            value={semName(s.name)}
-                            aria-label={t('semantic')}
-                            onChange={(e) => onRename('sem', canonicalName('sem', s.name), e.target.value)}
-                          />
-                          {isText && <ContrastBadge ratio={ratio} title={t('contrastTitle', { ratio: ratio.toFixed(2) })} />}
-                          <Select
-                            options={primOptions}
-                            value={canonicalName('prim', alias)}
-                            onChange={(v) => onRepoint(activeMode, canonicalName('sem', s.name), v)}
-                          />
-                          <NameIdeasButton open={openNames === key} onClick={() => toggleNames(key)} />
-                          <button
-                            type="button"
-                            className="step-btn"
-                            aria-pressed={swapArm === canonicalName('sem', s.name)}
-                            aria-label={swapArm === canonicalName('sem', s.name) ? t('swapArmed', { name: s.name }) : t('swapRole')}
-                            title={t('swapRole')}
-                            style={
-                              swapArm === canonicalName('sem', s.name)
-                                ? { outline: '1px solid var(--accent)', color: 'var(--accent)' }
-                                : undefined
-                            }
-                            onClick={() => tapSwap(canonicalName('sem', s.name))}
-                          >
-                            ⇄
-                          </button>
-                        </div>
-                        {openNames === key && (
-                          <NameChips
-                            candidates={semanticRoleCandidates(s.name, primContexts(s.alias))}
-                            current={semName(s.name)}
-                            onPick={(n) => onRename('sem', canonicalName('sem', s.name), n)}
-                          />
-                        )}
-                      </div>
-                    )
-                  })}
-                </div>
-              ))}
-            </>
-          ))}
-
-        {tab === 'colors' && (
+        {route === 'inbox' && (
           <>
-            <p className="hint" style={{ marginBottom: 10 }}>
-              {t('primitivesHint')}
-            </p>
-            {primGroups.map((g) => (
-              <div key={g.family} className="ramp">
-                <div className="ramp-head">
-                  <span className="ramp-fam">{g.family}</span>
-                  <span className="ramp-count">{g.items.length}</span>
+            <DeviationInboxPanel
+              t={t}
+              inbox={deviationInbox}
+              onOpen={(target) => {
+                if (target === 'colors' || target === 'type' || target === 'semantic') {
+                  setTab(target)
+                  onOpenRoute('library')
+                }
+              }}
+              onDismiss={(item) => set('deviationResolutions', dismissDeviation(settings.deviationResolutions, item))}
+              onRestoreAll={() => set('deviationResolutions', [])}
+              onResolve={onResolveDeviation}
+              onApproveException={(item, reason) => {
+                const finding = policyReport.findings.find((entry) => entry.id === item.policyFindingId)
+                if (finding) set('policy', addPolicyException(settings.policy, finding.rule, finding.target, reason))
+              }}
+            />
+            <AiReviewPanel
+              t={t}
+              plan={aiReviewPlan}
+              settings={settings}
+              credentials={credentials}
+              onCache={(decisions) => set('aiReviewCache', cacheAiReviewDecisions(settings.aiReviewCache, aiReviewPlan, decisions))}
+              onApply={(decisions) => {
+                for (const decision of decisions) {
+                  if (decision.action !== 'assign' || !decision.target) continue
+                  const current = decision.id.replace(/^semantic:/, '')
+                  onRename('sem', canonicalName('sem', current), decision.target)
+                }
+              }}
+            />
+          </>
+        )}
+        {route === 'changes' && (
+          <>
+            <ChangePlanPanel t={t} changeSet={draftChangeSet} />
+            {busy && (
+              <div style={{ marginBottom: 10 }}>
+                <ProgressBar />
+                {applyProgress && (
+                  <div className="hint" style={{ marginTop: 6, textAlign: 'center' }}>
+                    {t('applyProgress', {
+                      phase: applyProgress.phase === 'tokens' ? t('applyProgressTokens') : t('applyProgressRebind'),
+                      done: applyProgress.done,
+                      total: applyProgress.total,
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+            <LegacyCleanupPanel
+              t={t}
+              preview={cleanupPreview}
+              result={cleanupResult}
+              pending={cleanupPending}
+              onPreview={onPreviewCleanup}
+              onApply={onApplyCleanup}
+            />
+          </>
+        )}
+
+        {route === 'library' && (
+          <>
+            <Segmented
+              value={tab}
+              onChange={setTab}
+              options={[
+                { label: t('semantic'), value: 'semantic' },
+                { label: t('primitives'), value: 'colors' },
+                { label: t('type'), value: 'type' },
+              ]}
+            />
+            <div style={{ height: 12 }} />
+
+            {tab === 'semantic' &&
+              (system.semanticColors.length === 0 ? (
+                <p className="hint">{t('noSemantic')}</p>
+              ) : (
+                <>
+                  {hasDark && (
+                    <div style={{ marginBottom: 10 }}>
+                      <Segmented
+                        value={activeMode}
+                        onChange={setActiveMode}
+                        options={[
+                          { label: t('modeLight'), value: 'light' },
+                          { label: t('modeDark'), value: 'dark' },
+                        ]}
+                      />
+                      <p className="hint" style={{ marginTop: 6 }}>
+                        {t('modeEditHint')}
+                      </p>
+                    </div>
+                  )}
+                  {semByCat.map(([cat, items]) => (
+                    <div key={cat}>
+                      <div className="role-cat">{cat}</div>
+                      {items.map(({ s, i }) => {
+                        // Only check roles that actually sit on the canvas background;
+                        // "on-*" / inverse roles pair with other surfaces, so a check
+                        // against the canvas would be misleading.
+                        const isText = /^(text|icon)\//.test(s.name) && !/\/on-|inverse/.test(s.name)
+                        const alias = aliasFor(s)
+                        const ratio = contrastRatio(valueOf(alias), bg)
+                        const key = `sem:${s.name}`
+                        return (
+                          <div key={i}>
+                            <div className="token-row">
+                              <span className="dot" style={{ background: valueOf(alias) }} />
+                              <input
+                                className={`name-input${issueFor('semantic', i) ? ' bad' : ''}`}
+                                value={semName(s.name)}
+                                aria-label={t('semantic')}
+                                onChange={(e) => onRename('sem', canonicalName('sem', s.name), e.target.value)}
+                              />
+                              {isText && <ContrastBadge ratio={ratio} title={t('contrastTitle', { ratio: ratio.toFixed(2) })} />}
+                              <Select
+                                options={primOptions}
+                                value={canonicalName('prim', alias)}
+                                onChange={(v) => onRepoint(activeMode, canonicalName('sem', s.name), v)}
+                              />
+                              <NameIdeasButton open={openNames === key} onClick={() => toggleNames(key)} />
+                              <button
+                                type="button"
+                                className="step-btn"
+                                aria-pressed={swapArm === canonicalName('sem', s.name)}
+                                aria-label={swapArm === canonicalName('sem', s.name) ? t('swapArmed', { name: s.name }) : t('swapRole')}
+                                title={t('swapRole')}
+                                style={
+                                  swapArm === canonicalName('sem', s.name)
+                                    ? { outline: '1px solid var(--accent)', color: 'var(--accent)' }
+                                    : undefined
+                                }
+                                onClick={() => tapSwap(canonicalName('sem', s.name))}
+                              >
+                                ⇄
+                              </button>
+                            </div>
+                            {openNames === key && (
+                              <NameChips
+                                candidates={semanticRoleCandidates(s.name, primContexts(s.alias))}
+                                current={semName(s.name)}
+                                onPick={(n) => onRename('sem', canonicalName('sem', s.name), n)}
+                              />
+                            )}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  ))}
+                </>
+              ))}
+
+            {tab === 'colors' && (
+              <>
+                <p className="hint" style={{ marginBottom: 10 }}>
+                  {t('primitivesHint')}
+                </p>
+                {primGroups.map((g) => (
+                  <div key={g.family} className="ramp">
+                    <div className="ramp-head">
+                      <span className="ramp-fam">{g.family}</span>
+                      <span className="ramp-count">{g.items.length}</span>
+                    </div>
+                    {g.items.map((p) => {
+                      const key = `prim:${p.name}`
+                      return (
+                        <div key={p.name}>
+                          <div className="token-row">
+                            <span className="dot" style={{ background: p.value }} />
+                            <input
+                              className={`name-input${issueFor('primitive', system.colorPrimitives.indexOf(p)) ? ' bad' : ''}`}
+                              value={primName(p.name)}
+                              aria-label={t('primitives')}
+                              onChange={(e) => onRename('prim', canonicalName('prim', p.name), e.target.value)}
+                            />
+                            <span className="hint" style={{ margin: 0 }}>
+                              {p.value}
+                            </span>
+                            <NameIdeasButton open={openNames === key} onClick={() => toggleNames(key)} />
+                          </div>
+                          {openNames === key && (
+                            <NameChips
+                              candidates={primitiveNameCandidates(p.name, p.value)}
+                              current={primName(p.name)}
+                              onPick={(n) => onRename('prim', canonicalName('prim', p.name), n)}
+                            />
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                ))}
+              </>
+            )}
+
+            {tab === 'type' && (
+              <>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 10 }}>
+                  {system.fontFamilies.map((f) => (
+                    <span key={f.key} className="chip">
+                      {f.key}: {f.value}
+                    </span>
+                  ))}
                 </div>
-                {g.items.map((p) => {
-                  const key = `prim:${p.name}`
+                {system.textTokens.map((tkn, i) => {
+                  const key = `text:${tkn.name}`
                   return (
-                    <div key={p.name}>
-                      <div className="token-row">
-                        <span className="dot" style={{ background: p.value }} />
+                    <div key={i} style={{ borderBottom: '1px solid var(--border)', paddingBottom: 4 }}>
+                      <Specimen
+                        sample={SAMPLE}
+                        fontFamily={tkn.fontFamily}
+                        fontStyle={tkn.fontStyle}
+                        fontSize={tkn.fontSize}
+                        meta={<span>{Math.round(tkn.fontSize)}px</span>}
+                      />
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingBottom: 6 }}>
                         <input
-                          className={`name-input${issueFor('primitive', system.colorPrimitives.indexOf(p)) ? ' bad' : ''}`}
-                          value={primName(p.name)}
-                          aria-label={t('primitives')}
-                          onChange={(e) => onRename('prim', canonicalName('prim', p.name), e.target.value)}
+                          className={`name-input${issueFor('text', i) ? ' bad' : ''}`}
+                          value={textName(tkn.name)}
+                          aria-label={t('type')}
+                          onChange={(e) => onRename('text', canonicalName('text', tkn.name), e.target.value)}
                         />
-                        <span className="hint" style={{ margin: 0 }}>
-                          {p.value}
-                        </span>
+                        <span className="badge">{tkn.fontStyle}</span>
                         <NameIdeasButton open={openNames === key} onClick={() => toggleNames(key)} />
                       </div>
                       {openNames === key && (
                         <NameChips
-                          candidates={primitiveNameCandidates(p.name, p.value)}
-                          current={primName(p.name)}
-                          onPick={(n) => onRename('prim', canonicalName('prim', p.name), n)}
+                          candidates={textNameCandidates(tkn.name, textContexts(tkn.fromIds ?? []))}
+                          current={textName(tkn.name)}
+                          onPick={(n) => onRename('text', canonicalName('text', tkn.name), n)}
                         />
                       )}
                     </div>
                   )
                 })}
-              </div>
-            ))}
+              </>
+            )}
           </>
         )}
 
-        {tab === 'type' && (
+        {route === 'changes' && (
           <>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 10 }}>
-              {system.fontFamilies.map((f) => (
-                <span key={f.key} className="chip">
-                  {f.key}: {f.value}
-                </span>
-              ))}
-            </div>
-            {system.textTokens.map((tkn, i) => {
-              const key = `text:${tkn.name}`
-              return (
-                <div key={i} style={{ borderBottom: '1px solid var(--border)', paddingBottom: 4 }}>
-                  <Specimen
-                    sample={SAMPLE}
-                    fontFamily={tkn.fontFamily}
-                    fontStyle={tkn.fontStyle}
-                    fontSize={tkn.fontSize}
-                    meta={<span>{Math.round(tkn.fontSize)}px</span>}
+            <div className="apply-zone">
+              <Section>{t('applyTitle')}</Section>
+              {system.semanticColors.length > 0 && (
+                <div className="row" style={{ marginBottom: 8 }}>
+                  <span className="row-label">{t('themeLabel')}</span>
+                  <Segmented
+                    value={settings.themeMode}
+                    onChange={(v) => set('themeMode', v)}
+                    options={[
+                      { label: t('themeSingle'), value: 'single' },
+                      { label: t('themeLightDark'), value: 'light-dark' },
+                    ]}
                   />
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingBottom: 6 }}>
-                    <input
-                      className={`name-input${issueFor('text', i) ? ' bad' : ''}`}
-                      value={textName(tkn.name)}
-                      aria-label={t('type')}
-                      onChange={(e) => onRename('text', canonicalName('text', tkn.name), e.target.value)}
-                    />
-                    <span className="badge">{tkn.fontStyle}</span>
-                    <NameIdeasButton open={openNames === key} onClick={() => toggleNames(key)} />
-                  </div>
-                  {openNames === key && (
-                    <NameChips
-                      candidates={textNameCandidates(tkn.name, textContexts(tkn.fromIds ?? []))}
-                      current={textName(tkn.name)}
-                      onPick={(n) => onRename('text', canonicalName('text', tkn.name), n)}
-                    />
-                  )}
                 </div>
-              )
-            })}
+              )}
+              <div className="row" style={{ marginBottom: 2 }}>
+                <span className="row-label">{t('hidePrimitivesLabel')}</span>
+                <Toggle checked={settings.hidePrimitives} onChange={(v) => set('hidePrimitives', v)} label={t('hidePrimitivesLabel')} />
+              </div>
+              <div className="row" style={{ marginBottom: 8 }}>
+                <span className="row-label">{t('applyToLayers')}</span>
+                <Toggle checked={settings.rebindLayers} onChange={(v) => set('rebindLayers', v)} label={t('applyToLayers')} />
+              </div>
+              <div className="stat" style={{ borderBottom: 'none', padding: '2px 0' }}>
+                <span className="k">{t('willCreate')}</span>
+                <span className="v">
+                  {t('createCounts', {
+                    v: finalSystem.colorPrimitives.length,
+                    s: finalSystem.semanticColors.length,
+                    x: finalSystem.textTokens.length,
+                  })}
+                </span>
+              </div>
+              {hasDark && (
+                <div className="stat" style={{ borderBottom: 'none', padding: '2px 0' }}>
+                  <span className="k">{t('themeLabel')}</span>
+                  <span className="v">{t('modesTwo')}</span>
+                </div>
+              )}
+              {settings.rebindLayers && (
+                <div className="stat" style={{ borderBottom: 'none', padding: '2px 0' }}>
+                  <span className="k">{t('willRebind')}</span>
+                  <span className="v">
+                    {preview ? t('rebindCounts', { c: preview.rebindColors, t: preview.rebindText, s: preview.styles }) : '…'}
+                  </span>
+                </div>
+              )}
+              {issues.length > 0 && (
+                <div className="banner" style={{ marginTop: 8, textAlign: 'left' }}>
+                  {issues.slice(0, 4).map((iss, k) => (
+                    <div key={k}>
+                      · {iss.scope} #{iss.index + 1}: {iss.kind}
+                    </div>
+                  ))}
+                  {issues.length > 4 && <div className="hint">+{issues.length - 4} more</div>}
+                </div>
+              )}
+            </div>
           </>
         )}
-
-        <div className="apply-zone">
-          <Section>{t('applyTitle')}</Section>
-          {system.semanticColors.length > 0 && (
-            <div className="row" style={{ marginBottom: 8 }}>
-              <span className="row-label">{t('themeLabel')}</span>
-              <Segmented
-                value={settings.themeMode}
-                onChange={(v) => set('themeMode', v)}
-                options={[
-                  { label: t('themeSingle'), value: 'single' },
-                  { label: t('themeLightDark'), value: 'light-dark' },
-                ]}
-              />
-            </div>
-          )}
-          <div className="row" style={{ marginBottom: 2 }}>
-            <span className="row-label">{t('hidePrimitivesLabel')}</span>
-            <Toggle checked={settings.hidePrimitives} onChange={(v) => set('hidePrimitives', v)} label={t('hidePrimitivesLabel')} />
-          </div>
-          <div className="row" style={{ marginBottom: 8 }}>
-            <span className="row-label">{t('applyToLayers')}</span>
-            <Toggle checked={settings.rebindLayers} onChange={(v) => set('rebindLayers', v)} label={t('applyToLayers')} />
-          </div>
-          <div className="stat" style={{ borderBottom: 'none', padding: '2px 0' }}>
-            <span className="k">{t('willCreate')}</span>
-            <span className="v">
-              {t('createCounts', {
-                v: finalSystem.colorPrimitives.length,
-                s: finalSystem.semanticColors.length,
-                x: finalSystem.textTokens.length,
-              })}
-            </span>
-          </div>
-          {hasDark && (
-            <div className="stat" style={{ borderBottom: 'none', padding: '2px 0' }}>
-              <span className="k">{t('themeLabel')}</span>
-              <span className="v">{t('modesTwo')}</span>
-            </div>
-          )}
-          {settings.rebindLayers && (
-            <div className="stat" style={{ borderBottom: 'none', padding: '2px 0' }}>
-              <span className="k">{t('willRebind')}</span>
-              <span className="v">
-                {preview ? t('rebindCounts', { c: preview.rebindColors, t: preview.rebindText, s: preview.styles }) : '…'}
-              </span>
-            </div>
-          )}
-          {issues.length > 0 && (
-            <div className="banner" style={{ marginTop: 8, textAlign: 'left' }}>
-              {issues.slice(0, 4).map((iss, k) => (
-                <div key={k}>
-                  · {iss.scope} #{iss.index + 1}: {iss.kind}
-                </div>
-              ))}
-              {issues.length > 4 && <div className="hint">+{issues.length - 4} more</div>}
-            </div>
-          )}
-        </div>
       </div>
       <div className="footer">
         <button className="btn-ghost" onClick={onBack} aria-label={t('back')}>
           ←
         </button>
-        <button className="btn" onClick={() => copyText(toDTCG(finalSystem))}>
-          {t('exportDtcg')}
-        </button>
-        <button
-          className="btn-primary"
-          disabled={busy || issues.length > 0}
-          onClick={onApply}
-          title={issues.length > 0 ? t('fixIssues', { n: issues.length }) : undefined}
-        >
-          {busy ? t('applying') : t('apply')}
-        </button>
+        {route === 'changes' ? (
+          <>
+            <button className="btn" onClick={() => copyText(toDTCG(finalSystem))}>
+              {t('exportDtcg')}
+            </button>
+            <button
+              className="btn-primary"
+              disabled={busy || issues.length > 0}
+              onClick={onApply}
+              title={issues.length > 0 ? t('fixIssues', { n: issues.length }) : undefined}
+            >
+              {busy ? t('applying') : t('apply')}
+            </button>
+          </>
+        ) : (
+          <button className="btn-primary" onClick={() => onOpenRoute('changes')}>
+            {t('openChanges')}
+          </button>
+        )}
       </div>
     </>
   )
