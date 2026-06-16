@@ -876,6 +876,10 @@ function ManagerNav(props: {
   }
   return (
     <div className="manager">
+      <div className="manager-top">
+        <span>{t('workspaceLabel')}</span>
+        <span>{applied ? t('workspaceAppliedState') : t('workspaceDraftState')}</span>
+      </div>
       <nav className="manager-nav" aria-label={t('workspaceNav')}>
         {MANAGER_ROUTES.map((item) => {
           const disabled = !enabled.has(item)
@@ -900,6 +904,24 @@ function ManagerNav(props: {
         <span>{t('workspaceConsolidated', { n: consolidated })}</span>
         <span>{applied ? t('workspaceApplied', { n: appliedCount }) : t('workspaceStaged')}</span>
       </div>
+    </div>
+  )
+}
+
+function RouteIntro({ t, route }: { t: Translator; route: WorkspaceRoute }) {
+  const descKey: Record<WorkspaceRoute, StringKey> = {
+    overview: 'routeOverviewDesc',
+    inbox: 'routeInboxDesc',
+    library: 'routeLibraryDesc',
+    changes: 'routeChangesDesc',
+  }
+  return (
+    <div className="route-intro">
+      <div>
+        <div className="eyebrow">{t('workspaceLabel')}</div>
+        <h2>{t(MANAGER_ROUTE_LABELS[route])}</h2>
+      </div>
+      <p>{t(descKey[route])}</p>
     </div>
   )
 }
@@ -1184,32 +1206,59 @@ function Scan({
     <>
       <div className="body">
         <div className="hero">
-          <div className="hero-icon">
-            <LayersIcon size={30} />
+          <div className="hero-copy">
+            <div className="eyebrow">{t('startEyebrow')}</div>
+            <h2>{t('landingTitle')}</h2>
+            <p>{t('landingBody')}</p>
           </div>
-          <h2>{t('landingTitle')}</h2>
-          <p>{t('landingBody')}</p>
-          <div className="source">
-            <Segmented
-              value={scope}
-              onChange={setScope}
-              options={[
-                { label: t('scopePage'), value: 'page' },
-                { label: t('scopeSelection'), value: 'selection' },
-                { label: t('scopeFile'), value: 'file' },
-              ]}
-            />
-            <div className={`count-badge${selectionEmpty ? ' warn' : ''}`}>
-              {scope === 'selection'
-                ? selectionEmpty
-                  ? t('selectionEmpty')
-                  : t('selectionCount', { n: selCount })
-                : scope === 'file'
-                  ? t('fileHint')
-                  : t('wholePageHint')}
+          <div className="source-panel">
+            <div className="source-head">
+              <span>{t('scanSource')}</span>
+              <LayersIcon size={13} />
+            </div>
+            <div className="source">
+              <Segmented
+                value={scope}
+                onChange={setScope}
+                options={[
+                  { label: t('scopePage'), value: 'page' },
+                  { label: t('scopeSelection'), value: 'selection' },
+                  { label: t('scopeFile'), value: 'file' },
+                ]}
+              />
+              <div className={`count-badge${selectionEmpty ? ' warn' : ''}`}>
+                {scope === 'selection'
+                  ? selectionEmpty
+                    ? t('selectionEmpty')
+                    : t('selectionCount', { n: selCount })
+                  : scope === 'file'
+                    ? t('fileHint')
+                    : t('wholePageHint')}
+              </div>
+            </div>
+            {hasLastRun && <div className="last-run">{t('lastRun', { c: settings.lastColors, t: settings.lastType })}</div>}
+          </div>
+          <div className="trust-row">
+            <span>{t('localFirst')}</span>
+            <span>{t('noWritesBeforeApply')}</span>
+          </div>
+          <div className="start-flow">
+            <div>
+              <span>01</span>
+              <b>{t('flowFind')}</b>
+              <small>{t('flowFindHint')}</small>
+            </div>
+            <div>
+              <span>02</span>
+              <b>{t('flowConsolidate')}</b>
+              <small>{t('flowConsolidateHint')}</small>
+            </div>
+            <div>
+              <span>03</span>
+              <b>{t('flowApply')}</b>
+              <small>{t('flowApplyHint')}</small>
             </div>
           </div>
-          {hasLastRun && <div className="last-run">{t('lastRun', { c: settings.lastColors, t: settings.lastType })}</div>}
         </div>
         {busy && (
           <div style={{ marginTop: 4 }}>
@@ -2817,6 +2866,7 @@ function Refine(props: {
   return (
     <>
       <div className="body">
+        <RouteIntro t={t} route={route} />
         {route === 'overview' && (
           <>
             <div className="collections">

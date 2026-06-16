@@ -13,6 +13,25 @@ const dict = {
   routeInbox: { en: 'Inbox', ru: 'Инбокс' },
   routeLibrary: { en: 'Library', ru: 'Библиотека' },
   routeChanges: { en: 'Changes', ru: 'Изменения' },
+  workspaceLabel: { en: 'System workspace', ru: 'Рабочая область системы' },
+  workspaceDraftState: { en: 'Draft not applied', ru: 'Черновик не применён' },
+  workspaceAppliedState: { en: 'Applied to file', ru: 'Применено к файлу' },
+  routeOverviewDesc: {
+    en: 'The scan distilled into health, policy, drift, and consolidation signals.',
+    ru: 'Скан, сведённый к состоянию, политике, дрейфу и консолидации.',
+  },
+  routeInboxDesc: {
+    en: 'Only decisions that need attention: deviations, exceptions, and compact AI review.',
+    ru: 'Только решения, требующие внимания: отклонения, исключения и компактная проверка ИИ.',
+  },
+  routeLibraryDesc: {
+    en: 'Edit the proposed semantic roles, primitives, text styles, aliases, and modes.',
+    ru: 'Правка семантических ролей, примитивов, текстовых стилей, алиасов и режимов.',
+  },
+  routeChangesDesc: {
+    en: 'Review the exact write plan, blockers, snapshots, and final Apply boundary.',
+    ru: 'План записи, блокеры, версии и финальная граница Apply.',
+  },
   changesPlanTab: { en: 'Plan', ru: 'План' },
   changesHistoryTab: { en: 'History', ru: 'История' },
   workspaceFound: { en: 'Found {n}', ru: 'Найдено {n}' },
@@ -28,6 +47,16 @@ const dict = {
   stepRefine: { en: 'Refine', ru: 'Правка' },
 
   // 1. scan / landing
+  startEyebrow: { en: 'Design-system cleanup', ru: 'Очистка дизайн-системы' },
+  scanSource: { en: 'Scan source', ru: 'Источник скана' },
+  localFirst: { en: 'Local scan first', ru: 'Сначала локальный скан' },
+  noWritesBeforeApply: { en: 'No document writes before Apply', ru: 'Без записи до Apply' },
+  flowFind: { en: 'Find', ru: 'Найти' },
+  flowFindHint: { en: 'Colors and text', ru: 'Цвета и текст' },
+  flowConsolidate: { en: 'Consolidate', ru: 'Собрать' },
+  flowConsolidateHint: { en: 'Merge safe repeats', ru: 'Слить безопасные повторы' },
+  flowApply: { en: 'Apply', ru: 'Применить' },
+  flowApplyHint: { en: 'Write only on command', ru: 'Запись только по команде' },
   landingTitle: { en: 'Build a design system from this page', ru: 'Дизайн-система из этой страницы' },
   landingBody: {
     en: 'Scan your colors and typography, cluster near-duplicates, and generate Figma variables and styles with AI.',
