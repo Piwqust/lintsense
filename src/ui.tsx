@@ -803,6 +803,8 @@ function App() {
                 mergeControlsSealed={applyStarted}
                 draftChangeSet={draftChangeSet}
                 snapshotHistory={snapshotHistory}
+                snapshotPending={snapshotPending}
+                snapshotError={snapshotError}
                 cleanupPreview={cleanupPreview}
                 cleanupResult={cleanupResult}
                 cleanupPending={cleanupPending}
@@ -815,6 +817,9 @@ function App() {
                   setCleanupPending(true)
                   post({ type: 'apply-legacy-typography-cleanup', ids })
                 }}
+                onLoadSnapshots={loadSnapshotHistory}
+                onSaveSnapshot={saveCurrentSnapshot}
+                onDeleteSnapshot={removeSnapshot}
                 onOpenRoute={setRoute}
                 onBack={() => {
                   setStage('review')
@@ -2526,6 +2531,7 @@ function ChangePlanPanel({ t, changeSet }: { t: Translator; changeSet: DraftChan
 // --- 4. Refine --------------------------------------------------------------
 
 type RefineTab = 'semantic' | 'colors' | 'type'
+type ChangesTab = 'plan' | 'history'
 
 /** Inline chip row of context-aware alternative names for a token; the active
  *  name is highlighted, clicking another writes it through the rename overlay. */
@@ -2584,12 +2590,17 @@ function Refine(props: {
   mergeControlsSealed: boolean
   draftChangeSet: DraftChangeSet
   snapshotHistory: SnapshotHistory | null
+  snapshotPending: SnapshotOperation | null
+  snapshotError: SnapshotStorageErrorCode | null
   cleanupPreview: LegacyTypographyCleanupPreview | null
   cleanupResult: LegacyTypographyCleanupResult | null
   cleanupPending: boolean
   onResolveDeviation: (item: Deviation, action: Extract<DeviationAction, 'accept' | 'map' | 'merge'>) => void
   onPreviewCleanup: () => void
   onApplyCleanup: (ids: string[]) => void
+  onLoadSnapshots: () => void
+  onSaveSnapshot: () => void
+  onDeleteSnapshot: (id: string) => void
   onOpenRoute: (route: WorkspaceRoute) => void
   onBack: () => void
   onApply: () => void
@@ -2620,17 +2631,23 @@ function Refine(props: {
     mergeControlsSealed,
     draftChangeSet,
     snapshotHistory,
+    snapshotPending,
+    snapshotError,
     cleanupPreview,
     cleanupResult,
     cleanupPending,
     onResolveDeviation,
     onPreviewCleanup,
     onApplyCleanup,
+    onLoadSnapshots,
+    onSaveSnapshot,
+    onDeleteSnapshot,
     onOpenRoute,
     onBack,
     onApply,
   } = props
   const [tab, setTab] = useState<RefineTab>(system.semanticColors.length ? 'semantic' : 'colors')
+  const [changesTab, setChangesTab] = useState<ChangesTab>('plan')
   const [showMerges, setShowMerges] = useState(true)
   // Per-token "name ideas" picker: which row's candidate chips are open, keyed
   // by `${scope}:${canonicalName}`. Context comes from each token's source nodes.
@@ -2837,29 +2854,54 @@ function Refine(props: {
         )}
         {route === 'changes' && (
           <>
-            <ChangePlanPanel t={t} changeSet={draftChangeSet} />
-            {busy && (
-              <div style={{ marginBottom: 10 }}>
-                <ProgressBar />
-                {applyProgress && (
-                  <div className="hint" style={{ marginTop: 6, textAlign: 'center' }}>
-                    {t('applyProgress', {
-                      phase: applyProgress.phase === 'tokens' ? t('applyProgressTokens') : t('applyProgressRebind'),
-                      done: applyProgress.done,
-                      total: applyProgress.total,
-                    })}
+            <Segmented
+              value={changesTab}
+              onChange={setChangesTab}
+              options={[
+                { label: t('changesPlanTab'), value: 'plan' },
+                { label: t('changesHistoryTab'), value: 'history' },
+              ]}
+            />
+            <div style={{ height: 12 }} />
+            {changesTab === 'plan' && (
+              <>
+                <ChangePlanPanel t={t} changeSet={draftChangeSet} />
+                {busy && (
+                  <div style={{ marginBottom: 10 }}>
+                    <ProgressBar />
+                    {applyProgress && (
+                      <div className="hint" style={{ marginTop: 6, textAlign: 'center' }}>
+                        {t('applyProgress', {
+                          phase: applyProgress.phase === 'tokens' ? t('applyProgressTokens') : t('applyProgressRebind'),
+                          done: applyProgress.done,
+                          total: applyProgress.total,
+                        })}
+                      </div>
+                    )}
                   </div>
                 )}
-              </div>
+                <LegacyCleanupPanel
+                  t={t}
+                  preview={cleanupPreview}
+                  result={cleanupResult}
+                  pending={cleanupPending}
+                  onPreview={onPreviewCleanup}
+                  onApply={onApplyCleanup}
+                />
+              </>
             )}
-            <LegacyCleanupPanel
-              t={t}
-              preview={cleanupPreview}
-              result={cleanupResult}
-              pending={cleanupPending}
-              onPreview={onPreviewCleanup}
-              onApply={onApplyCleanup}
-            />
+            {changesTab === 'history' && (
+              <VersionsPanel
+                t={t}
+                locale={settings.locale}
+                history={snapshotHistory}
+                pending={snapshotPending}
+                error={snapshotError}
+                onLoad={onLoadSnapshots}
+                onSave={onSaveSnapshot}
+                onDelete={onDeleteSnapshot}
+              />
+            )}
           </>
         )}
 
@@ -3043,7 +3085,7 @@ function Refine(props: {
           </>
         )}
 
-        {route === 'changes' && (
+        {route === 'changes' && changesTab === 'plan' && (
           <>
             <div className="apply-zone">
               <Section>{t('applyTitle')}</Section>

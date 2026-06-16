@@ -13,6 +13,8 @@ const dict = {
   routeInbox: { en: 'Inbox', ru: 'Инбокс' },
   routeLibrary: { en: 'Library', ru: 'Библиотека' },
   routeChanges: { en: 'Changes', ru: 'Изменения' },
+  changesPlanTab: { en: 'Plan', ru: 'План' },
+  changesHistoryTab: { en: 'History', ru: 'История' },
   workspaceFound: { en: 'Found {n}', ru: 'Найдено {n}' },
   workspaceConsolidated: { en: 'Consolidated {n}', ru: 'Собрано {n}' },
   workspaceApplied: { en: 'Applied {n}', ru: 'Применено {n}' },
