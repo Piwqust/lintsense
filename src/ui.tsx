@@ -1,7 +1,7 @@
 // UI iframe entry point. Borrows the reference's *visual language* (dark
 // surface, lime-green accent, segmented controls, toggles) but uses LintSense's
-// own IA: a guided step-rail pipeline (Scan → Review → Generate → Refine → ✓),
-// preview-driven token review, and a single grouped settings sheet.
+// own IA: Start plus a compact manager workspace (Overview, Inbox, Library,
+// Changes), preview-driven token review, and a single grouped settings sheet.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -134,9 +134,6 @@ const SAMPLE = 'The quick brown fox'
 type Stage = 'scan' | 'review' | 'generate' | 'refine' | 'done'
 type KeyRole = 'brand' | 'background' | 'text'
 const KEY_ROLES: KeyRole[] = ['brand', 'background', 'text']
-// Four rail nodes; `done` maps past the last so every step reads complete. The
-// Generate step hosts the AI prompt; Instant draft skips it straight to Refine
-// (so Generate then reads as done — the rail never lies).
 const MANAGER_ROUTES: WorkspaceRoute[] = ['overview', 'inbox', 'library', 'changes']
 const MANAGER_ROUTE_LABELS: Record<WorkspaceRoute, StringKey> = {
   overview: 'routeOverview',
