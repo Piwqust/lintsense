@@ -68,6 +68,7 @@ import {
   type SnapshotStorage,
 } from '../src/core/snapshot'
 import { makeT } from '../src/ui/i18n'
+import { runUiModelChecks } from './ui-model'
 import { estimateDocumentBindingImpact } from '../src/sandbox/apply'
 import type { PluginToUI, UIToPlugin } from '../src/shared/messages'
 import {
@@ -89,6 +90,8 @@ function check(name: string, cond: boolean, detail = '') {
 function approx(a: number, b: number, eps = 0.01) {
   return Math.abs(a - b) <= eps
 }
+
+runUiModelChecks(check)
 
 // --- color math ---
 check('ΔE identical = 0', approx(deltaE2000('#2d6cdf', '#2d6cdf'), 0))
