@@ -65,6 +65,45 @@ const dict = {
   reconConflicts: { en: '{n} conflicts', ru: 'конфликтов: {n}' },
   issuesCount: { en: '{n} issues', ru: 'проблем: {n}' },
   suggestionsCount: { en: '{n} suggestions', ru: 'предложений: {n}' },
+
+  // curation — command bar + key colors (M4)
+  darkPreview: { en: 'Dark mode', ru: 'Тёмная тема' },
+  keyColors: { en: 'Key colors', ru: 'Ключевые цвета' },
+  keyColorsHint: {
+    en: 'Pick the source colors that anchor role detection. Leave on Auto to keep the heuristic guess.',
+    ru: 'Выберите исходные цвета для определения ролей. Оставьте «Авто», чтобы сохранить догадку.',
+  },
+  keyColorAuto: { en: 'Auto', ru: 'Авто' },
+  keyBrand: { en: 'Brand', ru: 'Бренд' },
+  keyBackground: { en: 'Background', ru: 'Фон' },
+  keyText: { en: 'Text', ru: 'Текст' },
+
+  // curation — inspector (M4)
+  renameLabel: { en: 'Name', ru: 'Имя' },
+  nameIdeas: { en: 'Name ideas', ru: 'Варианты имён' },
+  evidenceSources: { en: 'from {n} source(s)', ru: 'из источников: {n}' },
+  inspectSpecimen: { en: 'Specimen', ru: 'Образец' },
+  inspectGone: { en: 'This token is no longer in the system.', ru: 'Этого токена больше нет в системе.' },
+  repoint: { en: 'Resolves to', ru: 'Указывает на' },
+  repointMode: { en: 'Resolves to ({mode})', ru: 'Указывает на ({mode})' },
+  swapWith: { en: 'Swap colors with', ru: 'Поменять цвета с' },
+  swapPick: { en: 'Choose a role…', ru: 'Выберите роль…' },
+  modeLabel: { en: 'Mode', ru: 'Режим' },
+  modeLight: { en: 'Light', ru: 'Светлый' },
+  modeDark: { en: 'Dark', ru: 'Тёмный' },
+  contrastRatio: { en: '{r}:1', ru: '{r}:1' },
+
+  // curation — attention actions (M4)
+  dismiss: { en: 'Dismiss', ru: 'Скрыть' },
+  restore: { en: 'Restore', ru: 'Вернуть' },
+  deviation_accept: { en: 'Accept', ru: 'Принять' },
+  deviation_map: { en: 'Map', ru: 'Сопоставить' },
+  deviation_merge: { en: 'Merge', ru: 'Объединить' },
+  mergeApplied: { en: 'applied', ru: 'применено' },
+  mergeBlocked: { en: 'blocked', ru: 'заблокировано' },
+  impactCheck: { en: 'Check impact', ru: 'Оценить влияние' },
+  impactLoading: { en: 'Checking…', ru: 'Оценка…' },
+  impactSummary: { en: '{colors} paints · {text} text', ru: '{colors} заливок · {text} текста' },
 } as const
 
 export type StringKey = keyof typeof dict

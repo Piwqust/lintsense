@@ -432,6 +432,23 @@ button {
   background: var(--c-surface);
   overflow: hidden;
 }
+/* Actionable deviation / merge card inside the attention surface. */
+.attn-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-md);
+  background: var(--c-surface-2);
+}
+.attn-card .row__meta {
+  margin: 0;
+}
+.dismissed > summary {
+  cursor: pointer;
+  padding: var(--sp-2) 0;
+}
 .section {
   border: 1px solid var(--c-border);
   border-radius: var(--r-lg);
@@ -570,6 +587,35 @@ button {
   width: 100%;
   height: 100%;
   border-radius: inherit;
+}
+
+/* Interactive canvas affordances — open the per-token inspector. */
+.swatch-btn {
+  display: inline-flex;
+  padding: 2px;
+  margin: -2px;
+  border: none;
+  background: transparent;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+.swatch-btn:hover {
+  background: var(--c-surface-2);
+}
+.specimen-btn {
+  width: 100%;
+  border: none;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  padding: var(--sp-2) var(--sp-3);
+  margin: 0 calc(-1 * var(--sp-3));
+  width: calc(100% + 2 * var(--sp-3));
+  border-radius: var(--r-md);
+  color: inherit;
+}
+.specimen-btn:hover {
+  background: var(--c-surface-2);
 }
 
 .row {

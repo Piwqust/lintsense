@@ -1,12 +1,13 @@
-// The system canvas — the hero surface of System Studio. Renders the immutable
-// base DesignSystem the offline pipeline produced: primitive color ramps,
-// semantic roles (resolved to their primitive swatch), and type specimens.
-// Read-only in M2; curation (rename / repoint / merge toggles) lands in M4.
+// The system canvas — the hero surface of System Studio. Renders the curated
+// DesignSystem (immutable base + reversible overlays): primitive color ramps,
+// semantic roles (resolved to their primitive swatch, per mode), and type
+// specimens. Every item opens the per-token Inspector for reversible edits.
 
 import type { CSSProperties } from 'react'
 import type { ColorPrimitive, DesignSystem, TextToken } from '../../shared/types'
 import type { Translator } from '../lib/i18n'
 import { Row, Section, Swatch } from '../components'
+import type { InspectTarget } from './Inspector'
 
 function familyOf(name: string): string {
   const i = name.indexOf('/')
@@ -57,7 +58,15 @@ function specimenStyle(token: TextToken): CSSProperties {
   }
 }
 
-export function SystemCanvas({ system, t }: { system: DesignSystem; t: Translator }) {
+export function SystemCanvas({
+  system,
+  t,
+  onInspect,
+}: {
+  system: DesignSystem
+  t: Translator
+  onInspect: (target: InspectTarget) => void
+}) {
   const primValue = new Map(system.colorPrimitives.map((p) => [p.name, p.value]))
   const families = groupPrimitives(system.colorPrimitives)
   const hasDark = (system.modes ?? []).some((m) => m.toLowerCase() === 'dark')
@@ -73,9 +82,16 @@ export function SystemCanvas({ system, t }: { system: DesignSystem; t: Translato
               <span className="text-xs subtle">{f.family}</span>
               <div className="cluster">
                 {f.items.map((p) => (
-                  <span key={p.name} title={`${p.name} · ${p.value}`}>
+                  <button
+                    key={p.name}
+                    type="button"
+                    className="swatch-btn"
+                    title={`${p.name} · ${p.value}`}
+                    aria-label={`${p.name} · ${p.value}`}
+                    onClick={() => onInspect({ kind: 'primitive', name: p.name })}
+                  >
                     <Swatch hex={p.value} size={22} />
-                  </span>
+                  </button>
                 ))}
               </div>
             </div>
@@ -94,6 +110,7 @@ export function SystemCanvas({ system, t }: { system: DesignSystem; t: Translato
               return (
                 <Row
                   key={role.name}
+                  onClick={() => onInspect({ kind: 'role', name: role.name })}
                   leading={
                     <span className="cluster" style={{ gap: 4 }}>
                       <Swatch hex={lightHex} size={20} />
@@ -115,12 +132,18 @@ export function SystemCanvas({ system, t }: { system: DesignSystem; t: Translato
         ) : (
           <div className="stack">
             {system.textTokens.map((token) => (
-              <div key={token.name} className="stack" style={{ gap: 'var(--sp-1)' }}>
+              <button
+                key={token.name}
+                type="button"
+                className="specimen-btn stack"
+                style={{ gap: 'var(--sp-1)' }}
+                onClick={() => onInspect({ kind: 'text', name: token.name })}
+              >
                 <p style={specimenStyle(token)}>{token.name}</p>
                 <span className="text-xs subtle mono">
                   {token.fontFamily} · {token.fontStyle} · {token.fontSize}px
                 </span>
-              </div>
+              </button>
             ))}
           </div>
         )}

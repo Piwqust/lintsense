@@ -69,6 +69,7 @@ import {
 } from '../src/core/snapshot'
 import { makeT } from '../src/ui/i18n'
 import { runUiModelChecks } from './ui-model'
+import { runUi2CurationChecks } from './ui2-curation'
 import { estimateDocumentBindingImpact } from '../src/sandbox/apply'
 import type { PluginToUI, UIToPlugin } from '../src/shared/messages'
 import {
@@ -92,6 +93,7 @@ function approx(a: number, b: number, eps = 0.01) {
 }
 
 runUiModelChecks(check)
+runUi2CurationChecks(check)
 
 // --- color math ---
 check('ΔE identical = 0', approx(deltaE2000('#2d6cdf', '#2d6cdf'), 0))

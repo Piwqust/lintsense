@@ -17,26 +17,31 @@ import type { DesignSystem, Inventory, KeyColors, MergeGroup } from '../../share
 // on the (possibly non-exported) type name.
 export type Naming = NonNullable<Parameters<typeof buildHeuristicSystem>[3]>
 
+export type KeyColorIds = { brand?: string; background?: string; text?: string }
+
 export interface DraftBuildOptions {
   mergeDeltaE: number
   semantic: boolean
   naming: Naming
+  /** Role→RawColor.id overrides for the key colors that seed role detection.
+   *  When omitted, the heuristic guesses them via suggestKeyColors. */
+  keyColorIds?: KeyColorIds
 }
 
 export interface DraftBuild {
   groups: MergeGroup[]
-  keyColorIds: { brand?: string; background?: string; text?: string }
+  keyColorIds: KeyColorIds
   system: DesignSystem
 }
 
-function resolveKeyHexes(ids: { brand?: string; background?: string; text?: string }, inventory: Inventory): KeyColors {
+function resolveKeyHexes(ids: KeyColorIds, inventory: Inventory): KeyColors {
   const hexOf = (id?: string) => (id ? inventory.colors.find((c) => c.id === id)?.hex : undefined)
   return { brand: hexOf(ids.brand), background: hexOf(ids.background), text: hexOf(ids.text) }
 }
 
 export async function buildDraft(inventory: Inventory, options: DraftBuildOptions): Promise<DraftBuild> {
   const groups = await clusterAll(inventory, options.mergeDeltaE)
-  const keyColorIds = suggestKeyColors(inventory)
+  const keyColorIds = options.keyColorIds ?? suggestKeyColors(inventory)
   const keyHexes = resolveKeyHexes(keyColorIds, inventory)
 
   let system = buildHeuristicSystem(inventory, groups, keyHexes, options.naming)

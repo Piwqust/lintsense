@@ -1,12 +1,25 @@
 // The contextual "attention" surface that docks beside the system canvas:
-// everything the engine computed that may need a decision — token health,
-// growth policy, the deviation inbox, consolidation suggestions, and existing-
-// library reconciliation. Read-only in M3; resolve / dismiss / toggle actions
-// land in M4.
+// everything the engine computed that may need a decision — the deviation inbox,
+// consolidation suggestions, token health, growth policy, and existing-library
+// reconciliation. M4 makes the inbox and suggestions actionable: deviations
+// resolve / dismiss / restore in place, and merge suggestions toggle with a live
+// dry-run plus an on-demand read-only document-impact estimate. Health, policy,
+// and reconciliation stay read-only here.
 
-import type { DeviationInbox, HealthReport, MergeSuggestion, PolicyReport, ReconciliationReport } from '../../shared/types'
+import type {
+  Deviation,
+  DeviationAction,
+  DeviationInbox,
+  HealthReport,
+  MergeDocumentImpact,
+  MergeDryRun,
+  MergeSuggestion,
+  PolicyReport,
+  ReconciliationReport,
+} from '../../shared/types'
 import type { Translator } from '../lib/i18n'
-import { Badge, Row, Section } from '../components'
+import { Badge, Button, IconButton, Row, Section, Toggle } from '../components'
+import { CloseIcon } from '../icons'
 
 type Tone = 'danger' | 'warning' | 'info'
 
@@ -18,6 +31,14 @@ function ratio(covered: number, total: number, pct: number | null): string {
   return `${covered}/${total}${pct === null ? '' : ` · ${pct}%`}`
 }
 
+export interface MergeImpactState {
+  pending: boolean
+  result?: MergeDocumentImpact
+}
+
+type ResolveAction = Extract<DeviationAction, 'accept' | 'map' | 'merge'>
+const RESOLVE_ACTIONS: ResolveAction[] = ['accept', 'map', 'merge']
+
 interface AttentionProps {
   t: Translator
   health: HealthReport
@@ -25,35 +46,72 @@ interface AttentionProps {
   inbox: DeviationInbox
   recon: ReconciliationReport
   merges: MergeSuggestion[]
+  mergeIds: Set<string>
+  appliedMergeIds: Set<string>
+  dryRuns: Record<string, MergeDryRun>
+  impacts: Record<string, MergeImpactState>
+  onToggleMerge: (id: string) => void
+  onRequestImpact: (id: string) => void
+  onResolveDeviation: (item: Deviation, action: ResolveAction) => void
+  onDismissDeviation: (item: Deviation) => void
+  onRestoreDeviation: (id: string) => void
 }
 
-export function AttentionPanel({ t, health, policy, inbox, recon, merges }: AttentionProps) {
+export function AttentionPanel(props: AttentionProps) {
+  const { t, health, policy, inbox, recon, merges } = props
+  const { mergeIds, appliedMergeIds, dryRuns, impacts, onToggleMerge, onRequestImpact } = props
+  const { onResolveDeviation, onDismissDeviation, onRestoreDeviation } = props
+
+  const dismissedItems = inbox.all.filter((d) => !inbox.visible.some((v) => v.id === d.id))
+
   return (
     <>
-      <Section title={t('inboxTitle')}>
+      <Section title={`${t('inboxTitle')} · ${inbox.visible.length}`}>
         {inbox.visible.length === 0 ? (
           <p className="subtle text-sm">{t('noIssues')}</p>
         ) : (
-          <div>
+          <div className="stack" style={{ gap: 'var(--sp-2)' }}>
             {inbox.visible.map((d) => (
-              <Row key={d.id} leading={<Badge tone={levelTone(d.level)}>{d.level}</Badge>} title={d.title} meta={d.impact || d.detail} />
+              <DeviationCard key={d.id} t={t} d={d} onResolve={onResolveDeviation} onDismiss={() => onDismissDeviation(d)} />
             ))}
           </div>
         )}
-        {inbox.dismissed > 0 ? <p className="subtle text-xs">{t('dismissedCount', { n: inbox.dismissed })}</p> : null}
+        {dismissedItems.length > 0 ? (
+          <details className="dismissed">
+            <summary className="subtle text-xs">{t('dismissedCount', { n: dismissedItems.length })}</summary>
+            <div className="stack" style={{ gap: 'var(--sp-1)', marginTop: 'var(--sp-2)' }}>
+              {dismissedItems.map((d) => (
+                <Row
+                  key={d.id}
+                  title={<span className="subtle">{d.title}</span>}
+                  trailing={
+                    <Button size="sm" variant="ghost" onClick={() => onRestoreDeviation(d.id)}>
+                      {t('restore')}
+                    </Button>
+                  }
+                />
+              ))}
+            </div>
+          </details>
+        ) : null}
       </Section>
 
       <Section title={`${t('mergesTitle')} · ${merges.length}`}>
         {merges.length === 0 ? (
           <p className="subtle text-sm">{t('noSuggestions')}</p>
         ) : (
-          <div>
+          <div className="stack" style={{ gap: 'var(--sp-2)' }}>
             {merges.map((m) => (
-              <Row
+              <MergeCard
                 key={m.id}
-                leading={<Badge tone={m.tier === 'recommended' ? 'info' : 'warning'}>{m.tier}</Badge>}
-                title={m.rationale}
-                meta={`${m.from.join(', ')} → ${m.into}`}
+                t={t}
+                m={m}
+                desired={mergeIds.has(m.id)}
+                applied={appliedMergeIds.has(m.id)}
+                dryRun={dryRuns[m.id]}
+                impact={impacts[m.id]}
+                onToggle={() => onToggleMerge(m.id)}
+                onRequestImpact={() => onRequestImpact(m.id)}
               />
             ))}
           </div>
@@ -109,6 +167,98 @@ export function AttentionPanel({ t, health, policy, inbox, recon, merges }: Atte
         </div>
       </Section>
     </>
+  )
+}
+
+function DeviationCard({
+  t,
+  d,
+  onResolve,
+  onDismiss,
+}: {
+  t: Translator
+  d: Deviation
+  onResolve: (item: Deviation, action: ResolveAction) => void
+  onDismiss: () => void
+}) {
+  const resolveActions = RESOLVE_ACTIONS.filter((a) => d.actions.includes(a))
+  return (
+    <div className="attn-card">
+      <div className="cluster">
+        <Badge tone={levelTone(d.level)}>{d.level}</Badge>
+        <span className="row__title grow">{d.title}</span>
+        {d.actions.includes('ignore') ? (
+          <IconButton label={t('dismiss')} onClick={onDismiss}>
+            <CloseIcon />
+          </IconButton>
+        ) : null}
+      </div>
+      {d.impact || d.detail ? <p className="row__meta">{d.impact || d.detail}</p> : null}
+      {resolveActions.length ? (
+        <div className="cluster">
+          {resolveActions.map((a) => (
+            <Button key={a} size="sm" onClick={() => onResolve(d, a)}>
+              {t(`deviation_${a}` as Parameters<Translator>[0])}
+            </Button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function MergeCard({
+  t,
+  m,
+  desired,
+  applied,
+  dryRun,
+  impact,
+  onToggle,
+  onRequestImpact,
+}: {
+  t: Translator
+  m: MergeSuggestion
+  desired: boolean
+  applied: boolean
+  dryRun?: MergeDryRun
+  impact?: MergeImpactState
+  onToggle: () => void
+  onRequestImpact: () => void
+}) {
+  const blocked = desired && !applied
+  const conflict = dryRun?.conflicts[0]?.message
+  const changed = impact?.result?.changed
+  return (
+    <div className="attn-card">
+      <div className="cluster">
+        <Toggle checked={desired} onChange={onToggle} />
+        <span className="row__title grow">{m.rationale}</span>
+        {applied ? (
+          <Badge tone="success">{t('mergeApplied')}</Badge>
+        ) : blocked ? (
+          <Badge tone="danger">{t('mergeBlocked')}</Badge>
+        ) : (
+          <Badge tone={m.tier === 'recommended' ? 'info' : 'warning'}>{m.tier}</Badge>
+        )}
+      </div>
+      <p className="row__meta mono">
+        {m.from.join(', ')} → {m.into}
+      </p>
+      {blocked && conflict ? (
+        <p className="row__meta" style={{ color: 'var(--c-danger)' }}>
+          {conflict}
+        </p>
+      ) : null}
+      <div className="cluster">
+        <Button size="sm" variant="ghost" onClick={onRequestImpact} disabled={impact?.pending}>
+          {impact?.pending ? t('impactLoading') : t('impactCheck')}
+        </Button>
+        {changed ? (
+          <span className="text-xs subtle">{t('impactSummary', { colors: changed.rebindColors, text: changed.rebindText })}</span>
+        ) : null}
+      </div>
+    </div>
   )
 }
 
