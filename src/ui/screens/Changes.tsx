@@ -141,7 +141,7 @@ export function Changes(props: {
               <div style={{ marginBottom: 10 }}>
                 <ProgressBar />
                 {applyProgress && (
-                  <div className="hint" style={{ marginTop: 6, textAlign: 'center' }}>
+                  <div className="hint" style={{ marginTop: 6, textAlign: 'center' }} role="status" aria-live="polite">
                     {t('applyProgress', {
                       phase: applyProgress.phase === 'tokens' ? t('applyProgressTokens') : t('applyProgressRebind'),
                       done: applyProgress.done,

@@ -89,7 +89,7 @@ export function Start({
         {busy && (
           <div style={{ marginTop: 4 }}>
             <ProgressBar />
-            <div className="hint" style={{ textAlign: 'center', marginTop: 8 }}>
+            <div className="hint" style={{ textAlign: 'center', marginTop: 8 }} role="status" aria-live="polite">
               {progress && progress.total > 0 ? t('scanProgress', { done: progress.done, total: progress.total }) : t('scanning')}
             </div>
           </div>

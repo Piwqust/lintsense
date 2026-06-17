@@ -2,7 +2,7 @@
 // src/ui/styles.css. Chrome is neutral near-black; color comes from the user's
 // scanned content (SwatchRail / SwatchChip), not from the UI itself.
 
-import { Fragment, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, type ReactNode } from 'react'
 
 // --- icons (inline SVG, currentColor) --------------------------------------
 
@@ -469,14 +469,60 @@ export function SwatchChip({ hex, name, small = false }: { hex: string; name?: R
 }
 
 /** Right-anchored inspector drawer (Library). Slides in over the workspace;
- *  scrim or the close button dismiss it. Keyboard/focus handling is layered on
- *  in the polish slice. */
+ *  scrim, the close button, or Escape dismiss it. On open focus moves into the
+ *  panel and Tab is kept inside; on close focus returns to the opener. */
 export function Drawer({ open, title, onClose, children }: { open: boolean; title: ReactNode; onClose: () => void; children: ReactNode }) {
+  const panelRef = useRef<HTMLElement>(null)
+  const openerRef = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    if (!open) return
+    openerRef.current = (document.activeElement as HTMLElement | null) ?? null
+    panelRef.current?.focus()
+    function focusables(): HTMLElement[] {
+      const panel = panelRef.current
+      if (!panel) return []
+      return [...panel.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter(
+        (el) => !el.hasAttribute('disabled'),
+      )
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        event.stopPropagation()
+        onClose()
+        return
+      }
+      if (event.key !== 'Tab') return
+      const items = focusables()
+      if (items.length === 0) return
+      const first = items[0]
+      const last = items[items.length - 1]
+      const active = document.activeElement
+      if (event.shiftKey && (active === first || active === panelRef.current)) {
+        event.preventDefault()
+        last.focus()
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault()
+        first.focus()
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      openerRef.current?.focus?.()
+    }
+  }, [open, onClose])
   if (!open) return null
   return (
     <>
       <div className="drawer-scrim" onClick={onClose} aria-hidden="true" />
-      <aside className="drawer" role="dialog" aria-modal="true" aria-label={typeof title === 'string' ? title : undefined}>
+      <aside
+        ref={panelRef}
+        tabIndex={-1}
+        className="drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-label={typeof title === 'string' ? title : undefined}
+      >
         <div className="drawer-head">
           <span className="drawer-title">{title}</span>
           <button type="button" className="drawer-close" aria-label="Close" onClick={onClose}>

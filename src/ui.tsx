@@ -1,7 +1,9 @@
-// UI iframe entry point. Borrows the reference's *visual language* (dark
-// surface, lime-green accent, segmented controls, toggles) but uses LintSense's
-// own IA: Start plus a compact manager workspace (Overview, Inbox, Library,
-// Changes), preview-driven token review, and a single grouped settings sheet.
+// UI iframe entry point — the App shell only. It owns reducer wiring, the
+// sandbox message dispatch, and the route switch; every screen lives under
+// src/ui/screens/. The "Spectrum" visual system keeps chrome neutral near-black
+// so the user's scanned palette carries the color. IA: Start plus a compact
+// manager workspace (Overview, Inbox, Library, Changes) over an immutable draft,
+// with Settings and the optional AI-generate flow as overlays.
 
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -165,6 +167,19 @@ function App() {
     post({ type: 'load-settings' })
     post({ type: 'get-selection-count' })
   }, [])
+
+  // Escape closes the Settings sheet and the AI-generate overlay (the Library
+  // inspector drawer handles its own Escape locally).
+  useEffect(() => {
+    if (!showSettings && !showGenerate) return
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key !== 'Escape') return
+      setShowSettings(false)
+      setShowGenerate(false)
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [showSettings, showGenerate])
 
   // Persist settings whenever they change (after the initial load).
   useEffect(() => {
@@ -675,7 +690,9 @@ function App() {
 
       {error && (
         <div style={{ padding: '10px 16px 0' }}>
-          <div className="banner">{error}</div>
+          <div className="banner" role="alert">
+            {error}
+          </div>
         </div>
       )}
 

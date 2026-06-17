@@ -37,6 +37,43 @@ export function runUiModelChecks(check: Check): void {
   check('workspace seals the applied draft', isAppliedDraftSealed(state, 'draft-a') && !canApplyDraft(state, 'draft-a'))
   check('workspace routes a clean first scan to Overview', routeForPreparedScan(false, 3) === 'overview')
 
+  // Cancellation: a cancelled scan closes manager routes and a late inventory
+  // for the cancelled generation cannot revive it.
+  let cancelled = reduceWorkspace(createWorkspaceState(), { type: 'start-scan', scope: 'page', generation: 5 })
+  cancelled = reduceWorkspace(cancelled, { type: 'cancel-scan' })
+  check(
+    'workspace marks a cancelled scan and closes manager routes',
+    cancelled.phase === 'cancelled' && !canEnterRoute(cancelled, 'overview'),
+  )
+  check(
+    'workspace ignores inventory from a cancelled scan generation',
+    reduceWorkspace(cancelled, { type: 'receive-inventory', generation: 5 }).phase === 'cancelled',
+  )
+
+  // Failed Apply stays visible on Changes as a blocking error, routes remain
+  // reachable, and clearing the error returns to the still-valid ready draft.
+  let failed = reduceWorkspace(createWorkspaceState(), { type: 'start-scan', scope: 'page', generation: 6 })
+  failed = reduceWorkspace(failed, { type: 'receive-inventory', generation: 6 })
+  failed = reduceWorkspace(failed, { type: 'prepare-draft', draftFingerprint: 'draft-x', hasBaseline: false, visibleDeviationCount: 0 })
+  failed = reduceWorkspace(failed, { type: 'start-apply', draftFingerprint: 'draft-x', validationBlockers: 0 })
+  failed = reduceWorkspace(failed, { type: 'apply-failure', message: 'apply blew up' })
+  check(
+    'workspace surfaces a failed Apply as a blocking error on Changes',
+    failed.phase === 'error' && failed.route === 'changes' && failed.blockingError === 'apply blew up' && canEnterRoute(failed, 'library'),
+  )
+  const recovered = reduceWorkspace(failed, { type: 'clear-error' })
+  check(
+    'workspace recovers a failed Apply to the still-valid ready draft',
+    recovered.phase === 'ready' && recovered.blockingError === null && canApplyDraft(recovered, 'draft-x'),
+  )
+
+  // A dependency rebuild swaps the active fingerprint without losing ready.
+  const refreshed = reduceWorkspace(recovered, { type: 'refresh-draft', draftFingerprint: 'draft-y' })
+  check(
+    'workspace refreshes the active draft fingerprint while ready',
+    refreshed.phase === 'ready' && refreshed.activeDraftFingerprint === 'draft-y' && !canApplyDraft(refreshed, 'draft-x'),
+  )
+
   const inventory: Inventory = {
     meta: { pageName: 'UI', nodesScanned: 3, scope: 'page' },
     colors: [{ id: 'c', hex: '#ffffff', opacity: 1, usage: { fill: 1, stroke: 0, text: 0 }, samples: [] }],
