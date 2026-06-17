@@ -47,6 +47,24 @@ const dict = {
   canvasSemantic: { en: 'Semantic', ru: 'Семантика' },
   canvasType: { en: 'Text styles', ru: 'Текстовые стили' },
   canvasEmpty: { en: 'Nothing here.', ru: 'Здесь пусто.' },
+
+  // attention surface (M3)
+  inboxTitle: { en: 'Needs attention', ru: 'Требует внимания' },
+  noIssues: { en: 'No issues found.', ru: 'Проблем не найдено.' },
+  dismissedCount: { en: '{n} dismissed', ru: 'скрыто: {n}' },
+  mergesTitle: { en: 'Suggestions', ru: 'Предложения' },
+  noSuggestions: { en: 'No suggestions.', ru: 'Нет предложений.' },
+  healthTitle: { en: 'Health', ru: 'Состояние' },
+  colorCoverage: { en: 'Color coverage', ru: 'Покрытие цветов' },
+  typeCoverage: { en: 'Type coverage', ru: 'Покрытие типографики' },
+  contrastFailures: { en: 'Contrast failures', ru: 'Ошибки контраста' },
+  policyTitle: { en: 'Policy', ru: 'Политика' },
+  policyOk: { en: 'Within budget.', ru: 'В пределах бюджета.' },
+  exception: { en: 'exception', ru: 'исключение' },
+  reconTitle: { en: 'Existing library', ru: 'Существующая библиотека' },
+  reconConflicts: { en: '{n} conflicts', ru: 'конфликтов: {n}' },
+  issuesCount: { en: '{n} issues', ru: 'проблем: {n}' },
+  suggestionsCount: { en: '{n} suggestions', ru: 'предложений: {n}' },
 } as const
 
 export type StringKey = keyof typeof dict

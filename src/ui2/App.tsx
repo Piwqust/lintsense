@@ -15,9 +15,14 @@ import { post } from './lib/messaging'
 import { makeT, type Locale } from './lib/i18n'
 import { DEFAULTS } from './lib/settings'
 import { buildDraft, type Naming } from './lib/pipeline'
+import { auditHealth } from '../core/audit'
+import { buildDeviationInbox } from '../core/deviations'
+import { buildReconciliationReport } from '../core/library'
+import { evaluateTokenPolicy } from '../core/policy'
 import { Banner, Button, Drawer, Field, IconButton, Progress, Section, Segmented, Select, Spinner } from './components'
 import { GearIcon, ScanIcon } from './icons'
 import { SystemCanvas } from './surfaces/SystemCanvas'
+import { AttentionPanel } from './surfaces/AttentionPanel'
 
 export function App() {
   const [settings, setSettings] = useState<PluginSettings>(DEFAULTS)
@@ -117,6 +122,21 @@ export function App() {
     }
   }, [inventory, settings.mergeDeltaE, settings.semantic, naming])
 
+  // Read-only review surfaces, all derived from the immutable base (pure core).
+  const inv = inventory ?? undefined
+  const health = useMemo(() => (system ? auditHealth(system, inv) : null), [system, inv])
+  const policyReport = useMemo(() => (system ? evaluateTokenPolicy(system, settings.policy) : null), [system, settings.policy])
+  const inbox = useMemo(
+    () => (system && inventory ? buildDeviationInbox(system, inventory, settings.deviationResolutions, policyReport ?? undefined) : null),
+    [system, inventory, settings.deviationResolutions, policyReport],
+  )
+  const recon = useMemo(() => (system ? buildReconciliationReport(system, inv?.library) : null), [system, inv])
+  const merges = system?.suggestedMerges ?? []
+  const issueCount =
+    (inbox?.visible.length ?? 0) +
+    (policyReport?.findings.filter((f) => !f.excepted).length ?? 0) +
+    (health?.findings.filter((f) => f.level !== 'info').length ?? 0)
+
   function onScan() {
     setError(null)
     setBusy(true)
@@ -161,6 +181,14 @@ export function App() {
       <div className="commandbar statebar">
         <span className={`statedot ${inventory ? 'statedot--draft' : ''}`} />
         <span>{inventory ? t('stateDraft') : t('stateNone')}</span>
+        {system ? (
+          <>
+            <span className="grow" />
+            <span className="text-sm subtle">
+              {t('issuesCount', { n: issueCount })} · {t('suggestionsCount', { n: merges.length })}
+            </span>
+          </>
+        ) : null}
       </div>
 
       <main className="main">
@@ -189,7 +217,12 @@ export function App() {
             </span>
           </Section>
         ) : system ? (
-          <SystemCanvas system={system} t={t} />
+          <>
+            <SystemCanvas system={system} t={t} />
+            {health && policyReport && inbox && recon ? (
+              <AttentionPanel t={t} health={health} policy={policyReport} inbox={inbox} recon={recon} merges={merges} />
+            ) : null}
+          </>
         ) : (
           <EmptyScan onScan={onScan} t={t} />
         )}
