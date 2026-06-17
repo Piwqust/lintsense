@@ -24,12 +24,16 @@ import type {
   Deviation,
   DesignSystem,
   Inventory,
+  KeyColors,
+  MergeGroup,
   PluginSettings,
   PreviewResult,
   ScanScope,
   VerifySnapshot,
 } from '../shared/types'
 import type { ModeKey } from '../core/overlay'
+import type { LiveProvider } from '../core/ai'
+import { cacheAiReviewDecisions, type AiReviewDecision, type AiReviewPlan } from '../core/aiReview'
 import { post } from './lib/messaging'
 import { makeT, type Locale } from './lib/i18n'
 import { DEFAULTS } from './lib/settings'
@@ -53,11 +57,13 @@ import {
   type RenameScope,
 } from './state/curation'
 import { Banner, Button, Drawer, Field, IconButton, Progress, Section, Segmented, Select, Spinner, Toggle } from './components'
-import { GearIcon, ScanIcon } from './icons'
+import { GearIcon, ScanIcon, SparkleIcon } from './icons'
+import type { SessionCredentials } from './lib/aiClient'
 import { SystemCanvas } from './surfaces/SystemCanvas'
 import { AttentionPanel, type MergeImpactState } from './surfaces/AttentionPanel'
 import { Inspector, type InspectTarget } from './surfaces/Inspector'
 import { PreviewApply } from './surfaces/PreviewApply'
+import { AiPanel } from './surfaces/AiPanel'
 
 export function App() {
   const [settings, setSettings] = useState<PluginSettings>(DEFAULTS)
@@ -74,6 +80,11 @@ export function App() {
   // Curation overlays + the per-role key-color overrides that seed the base.
   const [overlays, setOverlays] = useState<Overlays>(emptyOverlays)
   const [keyColorIds, setKeyColorIds] = useState<KeyColorIds>({})
+  const [groups, setGroups] = useState<MergeGroup[]>([])
+
+  // AI: session-only provider credentials (never persisted) + panel visibility.
+  const [credentials, setCredentials] = useState<SessionCredentials>({})
+  const [showAi, setShowAi] = useState(false)
   const [inspect, setInspect] = useState<InspectTarget | null>(null)
   const [inspectMode, setInspectMode] = useState<ModeKey>('light')
   const [impacts, setImpacts] = useState<Record<string, MergeImpactState>>({})
@@ -201,6 +212,7 @@ export function App() {
       .then((draft) => {
         if (cancelled) return
         setBaseSystem(draft.system)
+        setGroups(draft.groups)
         setOverlays(seedOverlays(draft.system))
         setBuilding(false)
       })
@@ -243,6 +255,12 @@ export function App() {
   const draftFingerprint = composed?.fingerprint ?? null
   const validationIssues = useMemo(() => (final ? validateSystem(final) : []), [final])
   const sealed = draftFingerprint !== null && appliedFingerprints.has(draftFingerprint)
+
+  // Key-color hexes for the AI prompt, resolved from the role→id overrides.
+  const keyHexes = useMemo<KeyColors>(() => {
+    const hexOf = (id?: string) => (id ? inventory?.colors.find((c) => c.id === id)?.hex : undefined)
+    return { brand: hexOf(keyColorIds.brand), background: hexOf(keyColorIds.background), text: hexOf(keyColorIds.text) }
+  }, [keyColorIds, inventory])
 
   // Read-only review surfaces, all derived from the curated final system.
   const inv = inventory ?? undefined
@@ -296,6 +314,32 @@ export function App() {
   }
   const onDismissDeviation = (item: Deviation) => set('deviationResolutions', dismissDeviation(settings.deviationResolutions, item))
   const onRestoreDeviation = (id: string) => set('deviationResolutions', restoreDeviation(settings.deviationResolutions, id))
+
+  // --- AI handlers ---
+  const setCredential = (provider: LiveProvider, value: string) => setCredentials((c) => ({ ...c, [provider]: value }))
+
+  // An AI-generated system becomes the new immutable base (curation reseeds).
+  const onUseSystem = (system: DesignSystem) => {
+    setBaseSystem(system)
+    setOverlays(seedOverlays(system))
+    setShowAi(false)
+  }
+
+  // Cache the decisions by fingerprint and apply each 'assign' as a semantic
+  // rename overlay, keyed by the role's canonical name so it stacks on edits.
+  const onReviewResolved = (plan: AiReviewPlan, decisions: AiReviewDecision[]) => {
+    set('aiReviewCache', cacheAiReviewDecisions(settings.aiReviewCache, plan, decisions))
+    const canonicalSem = (current: string) =>
+      Object.entries(overlays.renames.sem).find(([, renamed]) => renamed === current)?.[0] ?? current
+    setOverlays((o) => {
+      let next = o
+      for (const d of decisions) {
+        if (d.action !== 'assign' || !d.target) continue
+        next = setRename(next, 'sem', canonicalSem(d.id.replace(/^semantic:/, '')), d.target)
+      }
+      return next
+    })
+  }
 
   // Read-only document impact of one suggestion: replay the curated base with /
   // without it and ask the sandbox to estimate the binding delta (nonce-guarded).
@@ -385,6 +429,11 @@ export function App() {
           <span className="brand-badge">{t('versionBadge')}</span>
         </span>
         <span className="topbar__spacer" />
+        {inventory ? (
+          <IconButton label={t('aiTitle')} onClick={() => setShowAi(true)}>
+            <SparkleIcon />
+          </IconButton>
+        ) : null}
         <IconButton label={t('settings')} onClick={() => setShowSettings(true)}>
           <GearIcon />
         </IconButton>
@@ -508,6 +557,23 @@ export function App() {
           devMode={settings.devMode}
           onApply={onApply}
           onClose={() => setShowApply(false)}
+        />
+      ) : null}
+
+      {showAi && inventory && final ? (
+        <AiPanel
+          t={t}
+          settings={settings}
+          set={set}
+          credentials={credentials}
+          setCredential={setCredential}
+          inventory={inventory}
+          groups={groups}
+          keyHexes={keyHexes}
+          final={final}
+          onUseSystem={onUseSystem}
+          onReviewResolved={onReviewResolved}
+          onClose={() => setShowAi(false)}
         />
       ) : null}
 
