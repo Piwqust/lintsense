@@ -16,12 +16,14 @@ export interface WorkspaceState {
 }
 
 export type WorkspaceAction =
+  | { type: 'reset'; scanScope?: ScanScope }
   | { type: 'set-route'; route: WorkspaceRoute }
   | { type: 'start-scan'; scope: ScanScope; generation: number }
   | { type: 'cancel-scan' }
   | { type: 'receive-inventory'; generation: number }
   | { type: 'prepare-draft'; draftFingerprint: string; hasBaseline: boolean; visibleDeviationCount: number }
-  | { type: 'start-apply'; draftFingerprint: string }
+  | { type: 'refresh-draft'; draftFingerprint: string }
+  | { type: 'start-apply'; draftFingerprint: string; validationBlockers: number }
   | { type: 'apply-success'; draftFingerprint: string }
   | { type: 'apply-failure'; message: string }
   | { type: 'clear-error' }
@@ -67,6 +69,8 @@ export function isAppliedDraftSealed(state: WorkspaceState, draftFingerprint: st
 
 export function reduceWorkspace(state: WorkspaceState, action: WorkspaceAction): WorkspaceState {
   switch (action.type) {
+    case 'reset':
+      return createWorkspaceState(action.scanScope ?? state.scanScope)
     case 'set-route':
       return canEnterRoute(state, action.route) ? { ...state, route: action.route } : state
     case 'start-scan':
@@ -94,8 +98,19 @@ export function reduceWorkspace(state: WorkspaceState, action: WorkspaceAction):
         appliedDraftFingerprint: null,
         blockingError: null,
       }
+    case 'refresh-draft':
+      if (!state.activeDraftFingerprint || state.activeDraftFingerprint === action.draftFingerprint) return state
+      if (state.phase !== 'ready' && state.phase !== 'applied' && state.phase !== 'error') return state
+      return {
+        ...state,
+        phase: state.appliedDraftFingerprint === action.draftFingerprint ? 'applied' : 'ready',
+        activeDraftFingerprint: action.draftFingerprint,
+        blockingError: null,
+      }
     case 'start-apply':
-      return canApplyDraft(state, action.draftFingerprint) ? { ...state, phase: 'applying', route: 'changes', blockingError: null } : state
+      return canApplyDraft(state, action.draftFingerprint, action.validationBlockers)
+        ? { ...state, phase: 'applying', route: 'changes', blockingError: null }
+        : state
     case 'apply-success':
       return state.phase === 'applying' && state.activeDraftFingerprint === action.draftFingerprint
         ? { ...state, phase: 'applied', route: 'changes', appliedDraftFingerprint: action.draftFingerprint, blockingError: null }

@@ -59,8 +59,8 @@ const dict = {
   flowApplyHint: { en: 'Write only on command', ru: 'Запись только по команде' },
   landingTitle: { en: 'Build a design system from this page', ru: 'Дизайн-система из этой страницы' },
   landingBody: {
-    en: 'Scan your colors and typography, cluster near-duplicates, and generate Figma variables and styles with AI.',
-    ru: 'Сканируйте цвета и шрифты, объединяйте дубликаты и создавайте переменные и стили Figma с ИИ.',
+    en: 'Scan colors and typography, consolidate safe repeats, review the draft, and write to Figma only when you apply.',
+    ru: 'Сканируйте цвета и типографику, объединяйте безопасные повторы, проверяйте черновик и записывайте в Figma только по Apply.',
   },
   scopePage: { en: 'Page', ru: 'Страница' },
   scopeSelection: { en: 'Selection', ru: 'Выделение' },

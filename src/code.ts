@@ -33,16 +33,17 @@ figma.ui.onmessage = async (message: UIToPlugin) => {
   try {
     switch (message.type) {
       case 'scan': {
-        const generation = ++scanGeneration
+        const generation = message.generation ?? scanGeneration + 1
+        scanGeneration = generation
         try {
           const inventory = await extractInventory(
             message.scope ?? 'page',
-            (done, total) => post({ type: 'scan-progress', done, total }),
+            (done, total) => post({ type: 'scan-progress', done, total, generation }),
             () => generation !== scanGeneration,
           )
-          if (generation === scanGeneration) post({ type: 'inventory', inventory })
+          if (generation === scanGeneration) post({ type: 'inventory', inventory, generation })
         } catch (error) {
-          if (error instanceof ScanCancelledError) post({ type: 'scan-cancelled' })
+          if (error instanceof ScanCancelledError) post({ type: 'scan-cancelled', generation })
           else throw error
         }
         break
@@ -52,7 +53,14 @@ figma.ui.onmessage = async (message: UIToPlugin) => {
         break
       }
       case 'apply': {
-        const result = await applySystem(message.system, message.options, (progress) => post({ type: 'apply-progress', progress }))
+        const result = await applySystem(message.system, message.options, (progress) =>
+          post({
+            type: 'apply-progress',
+            progress,
+            requestId: message.requestId,
+            draftFingerprint: message.draftFingerprint,
+          }),
+        )
         // Dev mode: independently re-read the document so the work can be audited.
         let verify
         if (message.options?.devMode) {
@@ -62,7 +70,7 @@ figma.ui.onmessage = async (message: UIToPlugin) => {
             result.errors.push(`verify: ${err instanceof Error ? err.message : String(err)}`)
           }
         }
-        post({ type: 'apply-result', result, verify })
+        post({ type: 'apply-result', result, verify, requestId: message.requestId, draftFingerprint: message.draftFingerprint })
         break
       }
       case 'preview': {

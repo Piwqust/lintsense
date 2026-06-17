@@ -3,7 +3,7 @@
 // own IA: Start plus a compact manager workspace (Overview, Inbox, Library,
 // Changes), preview-driven token review, and a single grouped settings sheet.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   ANTHROPIC_MODELS,
@@ -100,7 +100,14 @@ import {
 import { makeT, type Locale, type StringKey, type Translator } from './ui/i18n'
 import { buildDraftChangeSet, type DraftChangeSet } from './ui/model/changeSet'
 import { selectManagerBadges, selectTransformationCounts } from './ui/state/selectors'
-import type { WorkspaceRoute } from './ui/state/workspace'
+import {
+  canEnterRoute,
+  createWorkspaceState,
+  isCurrentScanResult,
+  reduceWorkspace,
+  type WorkspaceRoute,
+  type WorkspaceState,
+} from './ui/state/workspace'
 
 function post(message: UIToPlugin): void {
   parent.postMessage({ pluginMessage: message }, '*')
@@ -131,7 +138,6 @@ function copyText(text: string): void {
 
 const SAMPLE = 'The quick brown fox'
 
-type Stage = 'scan' | 'review' | 'generate' | 'refine' | 'done'
 type KeyRole = 'brand' | 'background' | 'text'
 const KEY_ROLES: KeyRole[] = ['brand', 'background', 'text']
 const MANAGER_ROUTES: WorkspaceRoute[] = ['overview', 'inbox', 'library', 'changes']
@@ -188,19 +194,25 @@ function redactSettings(settings: PluginSettings): PluginSettings {
 
 function App() {
   const [showSettings, setShowSettings] = useState(false)
-  const [stage, setStage] = useState<Stage>('scan')
-  const [route, setRoute] = useState<WorkspaceRoute>('overview')
+  const [workspace, dispatchWorkspace] = useReducer(reduceWorkspace, undefined, () => createWorkspaceState())
+  const workspaceRef = useRef<WorkspaceState>(workspace)
+  const scanGenerationRef = useRef(0)
+  const applyRequestRef = useRef(0)
+  const activeApplyRef = useRef<{ requestId: number; draftFingerprint: string } | null>(null)
   const [scope, setScope] = useState<ScanScope>('page')
   const [selCount, setSelCount] = useState(0)
   const [settings, setSettings] = useState<PluginSettings>(DEFAULTS)
   const [credentials, setCredentials] = useState<SessionCredentials>({})
   const t = useMemo(() => makeT(settings.locale), [settings.locale])
   const loadedRef = useRef(false)
+  void Review
+  void Generate
 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [inventory, setInventory] = useState<Inventory | null>(null)
   const [groups, setGroups] = useState<MergeGroup[]>([])
+  const [groupsReady, setGroupsReady] = useState(false)
   const [accepted, setAccepted] = useState<Record<string, boolean>>({})
   // Key colors the user assigns in Review (role -> RawColor id), so role detection
   // isn't left to guessing. `activeRole` is the slot a swatch tap fills.
@@ -244,6 +256,10 @@ function App() {
     setSettings((s) => ({ ...s, [key]: value }))
   }
 
+  useEffect(() => {
+    workspaceRef.current = workspace
+  }, [workspace])
+
   // Load persisted settings + ask for the current selection size once on mount.
   useEffect(() => {
     post({ type: 'load-settings' })
@@ -261,29 +277,43 @@ function App() {
       const msg = event.data.pluginMessage as PluginToUI | undefined
       if (!msg) return
       if (msg.type === 'inventory') {
+        if (msg.generation !== undefined && !isCurrentScanResult(workspaceRef.current, msg.generation)) return
         setBusy(false)
         setScanProgress(null)
         setPreview(null) // a prior run's preview must not leak into the new one
         setInventory(msg.inventory)
+        setGroupsReady(false)
         // Pre-fill the Key Colors with suggestions from the palette (editable).
         setKeyColors(suggestKeyColors(msg.inventory))
         setError(null)
-        setStage('review')
-        setRoute('overview')
+        dispatchWorkspace({ type: 'receive-inventory', generation: msg.generation ?? workspaceRef.current.currentScanGeneration })
         // remember last-run counts for the landing
         set('lastColors', msg.inventory.colors.length)
         set('lastType', msg.inventory.type.length)
       } else if (msg.type === 'scan-cancelled') {
+        if (msg.generation !== undefined && msg.generation !== workspaceRef.current.currentScanGeneration) return
         setBusy(false)
         setScanProgress(null)
         setError(null)
+        dispatchWorkspace({ type: 'cancel-scan' })
       } else if (msg.type === 'apply-result') {
+        const active = activeApplyRef.current
+        if (
+          active &&
+          ((msg.requestId !== undefined && msg.requestId !== active.requestId) ||
+            (msg.draftFingerprint !== undefined && msg.draftFingerprint !== active.draftFingerprint))
+        ) {
+          return
+        }
         setBusy(false)
         setApplyProgress(null)
         setResult(msg.result)
         setVerify(msg.verify ?? null)
-        setStage('done')
-        setRoute('changes')
+        activeApplyRef.current = null
+        dispatchWorkspace({
+          type: 'apply-success',
+          draftFingerprint: msg.draftFingerprint ?? active?.draftFingerprint ?? workspaceRef.current.activeDraftFingerprint ?? '',
+        })
       } else if (msg.type === 'settings') {
         // Ignore a late/duplicate load that would clobber edits made meanwhile.
         if (loadedRef.current) return
@@ -299,8 +329,17 @@ function App() {
       } else if (msg.type === 'selection-count') {
         setSelCount(msg.count)
       } else if (msg.type === 'scan-progress') {
+        if (msg.generation !== undefined && msg.generation !== workspaceRef.current.currentScanGeneration) return
         setScanProgress({ done: msg.done, total: msg.total })
       } else if (msg.type === 'apply-progress') {
+        const active = activeApplyRef.current
+        if (
+          active &&
+          ((msg.requestId !== undefined && msg.requestId !== active.requestId) ||
+            (msg.draftFingerprint !== undefined && msg.draftFingerprint !== active.draftFingerprint))
+        ) {
+          return
+        }
         setApplyProgress(msg.progress)
       } else if (msg.type === 'preview-result') {
         // Drop a result that a newer preview request has already superseded.
@@ -334,6 +373,10 @@ function App() {
         setBusy(false)
         setScanProgress(null)
         setError(msg.message)
+        if (workspaceRef.current.phase === 'applying') {
+          activeApplyRef.current = null
+          dispatchWorkspace({ type: 'apply-failure', message: msg.message })
+        }
       }
     }
     window.addEventListener('message', onMessage)
@@ -341,22 +384,26 @@ function App() {
   }, [])
 
   useEffect(() => {
-    if ((stage !== 'refine' && stage !== 'done') || snapshotLoadAttemptedRef.current || snapshotPending) return
+    if (!system || (workspace.phase !== 'ready' && workspace.phase !== 'applied') || snapshotLoadAttemptedRef.current || snapshotPending) {
+      return
+    }
     snapshotLoadAttemptedRef.current = true
     setSnapshotPending('load')
     post({ type: 'load-snapshots' })
-  }, [stage, snapshotPending])
+  }, [system, workspace.phase, snapshotPending])
 
   // Cluster whenever the inventory or the ΔE threshold changes (so adjusting
   // Merge ΔE re-runs without a rescan). Cancels stale runs.
   useEffect(() => {
     if (!inventory) return
     let cancelled = false
+    setGroupsReady(false)
     clusterAll(inventory, settings.mergeDeltaE)
       .then((g) => {
         if (cancelled) return
         setGroups(g)
         setAccepted(Object.fromEntries(g.map((x) => [x.id, true])))
+        setGroupsReady(true)
       })
       .catch((e) => {
         if (!cancelled) setError(e instanceof Error ? e.message : String(e))
@@ -435,7 +482,7 @@ function App() {
 
   // Preview the exact final system sent to Apply. The sandbox path is read-only.
   useEffect(() => {
-    if (stage !== 'refine' || !finalSystem) return
+    if ((workspace.phase !== 'ready' && workspace.phase !== 'applying' && workspace.phase !== 'applied') || !finalSystem) return
     setPreview(null)
     const nonce = ++previewNonceRef.current
     post({
@@ -451,7 +498,7 @@ function App() {
       },
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stage, finalSystem, settings.rebindLayers, settings.mergeDeltaE, inventory?.meta.scope])
+  }, [workspace.phase, finalSystem, settings.rebindLayers, settings.mergeDeltaE, inventory?.meta.scope])
 
   const requestMergeImpact = useCallback(
     (suggestionId: string, key: string, before: DesignSystem, after: DesignSystem) => {
@@ -513,26 +560,59 @@ function App() {
       }),
     [renames, aliasOverrides, requestedMergeIds, appliedMergeIds, managerDeviationInbox, managerPolicyReport, finalIssues.length, preview],
   )
+  const keyHexes = useMemo<KeyColors>(() => {
+    if (!inventory) return {}
+    const hex = (id?: string) => (id ? inventory.colors.find((c) => c.id === id)?.hex : undefined)
+    return { brand: hex(keyColors.brand), background: hex(keyColors.background), text: hex(keyColors.text) }
+  }, [keyColors, inventory])
+  const draftFingerprint = useMemo(() => (finalSystem ? fingerprintSystem(finalSystem) : null), [finalSystem])
+
+  useEffect(() => {
+    if (workspace.phase !== 'preparing' || !inventory || !groupsReady) return
+    finalize(buildHeuristicSystem(inventory, acceptedGroups, keyHexes, naming))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspace.phase, inventory, groupsReady, acceptedGroups, keyHexes, naming])
+
+  useEffect(() => {
+    if (!draftFingerprint) return
+    if (workspace.phase === 'preparing') {
+      dispatchWorkspace({
+        type: 'prepare-draft',
+        draftFingerprint,
+        hasBaseline: (snapshotHistory?.snapshots.length ?? 0) > 0,
+        visibleDeviationCount: managerDeviationInbox?.visible.length ?? 0,
+      })
+      return
+    }
+    if (
+      (workspace.phase === 'ready' || workspace.phase === 'applied' || workspace.phase === 'error') &&
+      workspace.activeDraftFingerprint !== draftFingerprint
+    ) {
+      dispatchWorkspace({ type: 'refresh-draft', draftFingerprint })
+    }
+  }, [draftFingerprint, workspace, snapshotHistory, managerDeviationInbox])
 
   function scan() {
-    setRoute('overview')
+    const generation = scanGenerationRef.current + 1
+    scanGenerationRef.current = generation
+    dispatchWorkspace({ type: 'start-scan', scope, generation })
     setBusy(true)
     setError(null)
     setScanProgress(null)
     setPreview(null)
     setMergeImpacts({})
     mergeImpactRequestsRef.current = {}
+    activeApplyRef.current = null
+    setResult(null)
+    setVerify(null)
+    setApplyStarted(false)
+    setApplyProgress(null)
     setSemanticAtScan(settings.semantic) // snapshot so a later toggle can't strip semantics
-    post({ type: 'scan', scope })
+    post({ type: 'scan', scope, generation })
   }
   function cancelScan() {
     post({ type: 'cancel-scan' })
   }
-  const keyHexes = useMemo<KeyColors>(() => {
-    if (!inventory) return {}
-    const hex = (id?: string) => (id ? inventory.colors.find((c) => c.id === id)?.hex : undefined)
-    return { brand: hex(keyColors.brand), background: hex(keyColors.background), text: hex(keyColors.text) }
-  }, [keyColors, inventory])
   function assignKeyColor(id: string) {
     setKeyColors((k) => ({ ...k, [activeRole]: k[activeRole] === id ? undefined : id }))
   }
@@ -540,6 +620,8 @@ function App() {
     if (!inventory) return
     finalize(buildHeuristicSystem(inventory, acceptedGroups, keyHexes, naming))
   }
+  void assignKeyColor
+  void instantDraft
   function finalize(s: DesignSystem) {
     // The AI prompt omits line-height/letter-spacing/case/decoration to save
     // tokens; reconcile fills them back from each token's source nodes. This is
@@ -561,18 +643,23 @@ function App() {
     mergeImpactRequestsRef.current = {}
     setRenames({ prim: {}, sem: {}, text: {} })
     setAliasOverrides({ light: {}, dark: {} })
-    setStage('refine')
-    setRoute('library')
   }
   function apply() {
-    if (!finalSystem) return
+    if (!finalSystem || !draftFingerprint) return
+    if (finalIssues.length > 0) return
+    if (workspace.activeDraftFingerprint !== draftFingerprint || workspace.phase !== 'ready') return
+    const requestId = applyRequestRef.current + 1
+    applyRequestRef.current = requestId
+    activeApplyRef.current = { requestId, draftFingerprint }
+    dispatchWorkspace({ type: 'start-apply', draftFingerprint, validationBlockers: finalIssues.length })
     setApplyStarted(true)
     setApplyProgress(null)
     setBusy(true)
-    setRoute('changes')
     post({
       type: 'apply',
       system: finalSystem,
+      requestId,
+      draftFingerprint,
       options: {
         hidePrimitives: settings.hidePrimitives,
         rebindLayers: settings.rebindLayers,
@@ -601,10 +688,10 @@ function App() {
     setMergeAccepted(Object.fromEntries(replay.appliedSuggestionIds.map((suggestionId) => [suggestionId, true])))
   }
   function reset() {
-    setStage('scan')
-    setRoute('overview')
+    dispatchWorkspace({ type: 'reset', scanScope: scope })
     setInventory(null)
     setGroups([])
+    setGroupsReady(false)
     setKeyColors({})
     setActiveRole('brand')
     setSystem(null)
@@ -623,6 +710,7 @@ function App() {
     setCleanupPreview(null)
     setCleanupResult(null)
     setCleanupPending(false)
+    activeApplyRef.current = null
     post({ type: 'get-selection-count' })
   }
   function loadSnapshotHistory() {
@@ -650,16 +738,23 @@ function App() {
     post({ type: 'delete-snapshot', id })
   }
 
-  const activeRoute: WorkspaceRoute = stage === 'done' ? 'changes' : route
+  const activeRoute: WorkspaceRoute = workspace.route
   const enabledRoutes = useMemo(() => {
-    if (stage === 'review') return new Set<WorkspaceRoute>(['overview'])
-    if (stage === 'refine' || stage === 'done') return new Set<WorkspaceRoute>(MANAGER_ROUTES)
-    return new Set<WorkspaceRoute>()
-  }, [stage])
+    return new Set<WorkspaceRoute>(MANAGER_ROUTES.filter((item) => canEnterRoute(workspace, item)))
+  }, [workspace])
   const selectRoute = (nextRoute: WorkspaceRoute) => {
     if (!enabledRoutes.has(nextRoute)) return
-    setRoute(nextRoute)
+    dispatchWorkspace({ type: 'set-route', route: nextRoute })
   }
+  const managerReady =
+    !!finalSystem &&
+    (workspace.phase === 'ready' || workspace.phase === 'applying' || workspace.phase === 'applied' || workspace.phase === 'error')
+  const showStart =
+    workspace.phase === 'idle' ||
+    workspace.phase === 'scanning' ||
+    workspace.phase === 'preparing' ||
+    workspace.phase === 'cancelled' ||
+    !finalSystem
 
   return (
     <div className="app">
@@ -671,7 +766,7 @@ function App() {
           {showSettings ? t('settings') : 'LintSense'}
         </div>
         <div style={{ display: 'flex', gap: 4 }}>
-          {!showSettings && stage !== 'scan' && stage !== 'done' && (
+          {!showSettings && managerReady && (
             <button className="gear" title={t('rescan')} aria-label={t('rescan')} onClick={reset}>
               <RestartIcon />
             </button>
@@ -707,22 +802,22 @@ function App() {
         />
       ) : (
         <>
-          {(stage === 'review' || stage === 'refine' || stage === 'done') && (
+          {managerReady && (
             <ManagerNav
               t={t}
               active={activeRoute}
               enabled={enabledRoutes}
               badges={managerBadges}
               counts={managerCounts}
-              applied={stage === 'done'}
+              applied={workspace.phase === 'applied'}
               onSelect={selectRoute}
             />
           )}
-          <div className="stage-enter" key={`${stage}:${activeRoute}`} style={{ display: 'contents' }}>
-            {stage === 'scan' && (
+          <div className="stage-enter" key={`${workspace.phase}:${activeRoute}`} style={{ display: 'contents' }}>
+            {showStart && (
               <Scan
                 t={t}
-                busy={busy}
+                busy={busy || workspace.phase === 'preparing'}
                 scope={scope}
                 selCount={selCount}
                 settings={settings}
@@ -732,48 +827,7 @@ function App() {
                 progress={scanProgress}
               />
             )}
-            {stage === 'review' && inventory && (
-              <Review
-                t={t}
-                inventory={inventory}
-                groups={groups}
-                accepted={accepted}
-                semantic={semanticAtScan}
-                scale={settings.scale}
-                neutralFamily={settings.neutralFamily}
-                keyHexes={keyHexes}
-                onToggle={(id) => setAccepted((a) => ({ ...a, [id]: !a[id] }))}
-                onAcceptAll={(v) => setAccepted(Object.fromEntries(groups.map((g) => [g.id, v])))}
-                acceptedGroups={acceptedGroups}
-                keyColors={keyColors}
-                activeRole={activeRole}
-                setActiveRole={setActiveRole}
-                onAssignColor={assignKeyColor}
-                onInstant={instantDraft}
-                onGenerateAI={() => {
-                  setStage('generate')
-                  setRoute('overview')
-                }}
-              />
-            )}
-            {stage === 'generate' && inventory && (
-              <Generate
-                t={t}
-                inventory={inventory}
-                groups={acceptedGroups}
-                settings={settings}
-                set={set}
-                credentials={credentials}
-                setCredential={(provider, value) => setCredentials((current) => ({ ...current, [provider]: value }))}
-                keyHexes={keyHexes}
-                onBack={() => {
-                  setStage('review')
-                  setRoute('overview')
-                }}
-                onParsed={finalize}
-              />
-            )}
-            {stage === 'refine' && system && displaySystem && finalSystem && inventory && (
+            {managerReady && activeRoute !== 'changes' && system && displaySystem && finalSystem && inventory && (
               <Refine
                 t={t}
                 route={activeRoute}
@@ -817,15 +871,12 @@ function App() {
                 onLoadSnapshots={loadSnapshotHistory}
                 onSaveSnapshot={saveCurrentSnapshot}
                 onDeleteSnapshot={removeSnapshot}
-                onOpenRoute={setRoute}
-                onBack={() => {
-                  setStage('review')
-                  setRoute('overview')
-                }}
+                onOpenRoute={(nextRoute) => dispatchWorkspace({ type: 'set-route', route: nextRoute })}
+                onBack={reset}
                 onApply={apply}
               />
             )}
-            {stage === 'done' && result && (
+            {managerReady && activeRoute === 'changes' && result && workspace.phase === 'applied' && (
               <Done
                 t={t}
                 result={result}
@@ -841,12 +892,66 @@ function App() {
                 onSaveSnapshot={saveCurrentSnapshot}
                 onDeleteSnapshot={removeSnapshot}
                 onReset={reset}
-                onBack={() => {
-                  setStage('refine')
-                  setRoute('changes')
-                }}
+                onBack={() => dispatchWorkspace({ type: 'set-route', route: 'library' })}
               />
             )}
+            {managerReady &&
+              activeRoute === 'changes' &&
+              system &&
+              displaySystem &&
+              finalSystem &&
+              inventory &&
+              workspace.phase !== 'applied' && (
+                <Refine
+                  t={t}
+                  route={activeRoute}
+                  base={curatedMergeBase ?? system}
+                  canonicalSystem={themedSystem ?? system}
+                  system={displaySystem}
+                  finalSystem={finalSystem}
+                  inventory={inventory}
+                  settings={settings}
+                  set={set}
+                  credentials={credentials}
+                  renames={renames}
+                  onRename={(renameScope, key, value) =>
+                    setRenames((current) => ({ ...current, [renameScope]: { ...current[renameScope], [key]: value } }))
+                  }
+                  onRepoint={onRepoint}
+                  onSwap={onSwap}
+                  suggestions={curatedMergeBase?.suggestedMerges ?? []}
+                  accepted={Object.fromEntries([...appliedMergeIds].map((id) => [id, true]))}
+                  onToggleMerge={toggleMerge}
+                  mergeImpacts={mergeImpacts}
+                  onRequestMergeImpact={requestMergeImpact}
+                  preview={preview}
+                  busy={busy || workspace.phase === 'applying'}
+                  applyProgress={applyProgress}
+                  mergeControlsSealed={applyStarted}
+                  draftChangeSet={draftChangeSet}
+                  snapshotHistory={snapshotHistory}
+                  snapshotPending={snapshotPending}
+                  snapshotError={snapshotError}
+                  cleanupPreview={cleanupPreview}
+                  cleanupResult={cleanupResult}
+                  cleanupPending={cleanupPending}
+                  onResolveDeviation={handleResolveDeviation}
+                  onPreviewCleanup={() => {
+                    setCleanupPending(true)
+                    post({ type: 'preview-legacy-typography-cleanup' })
+                  }}
+                  onApplyCleanup={(ids) => {
+                    setCleanupPending(true)
+                    post({ type: 'apply-legacy-typography-cleanup', ids })
+                  }}
+                  onLoadSnapshots={loadSnapshotHistory}
+                  onSaveSnapshot={saveCurrentSnapshot}
+                  onDeleteSnapshot={removeSnapshot}
+                  onOpenRoute={(nextRoute) => dispatchWorkspace({ type: 'set-route', route: nextRoute })}
+                  onBack={reset}
+                  onApply={apply}
+                />
+              )}
           </div>
         </>
       )}

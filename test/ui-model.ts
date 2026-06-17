@@ -26,7 +26,9 @@ export function runUiModelChecks(check: Check): void {
   state = reduceWorkspace(state, { type: 'set-route', route: 'library' })
   check('workspace allows Library after a ready draft', state.route === 'library')
   check('workspace allows Apply only for the current valid draft', canApplyDraft(state, 'draft-a') && !canApplyDraft(state, 'draft-b'))
-  state = reduceWorkspace(state, { type: 'start-apply', draftFingerprint: 'draft-a' })
+  const blockedState = reduceWorkspace(state, { type: 'start-apply', draftFingerprint: 'draft-a', validationBlockers: 1 })
+  check('workspace refuses Apply while validation blockers exist', blockedState.phase === 'ready')
+  state = reduceWorkspace(state, { type: 'start-apply', draftFingerprint: 'draft-a', validationBlockers: 0 })
   check(
     'workspace locks navigation to Changes while applying',
     state.phase === 'applying' && state.route === 'changes' && !canEnterRoute(state, 'overview'),

@@ -21,9 +21,9 @@ import type {
 
 /** Messages sent from the UI iframe -> sandbox (code.ts). */
 export type UIToPlugin =
-  | { type: 'scan'; scope?: ScanScope }
+  | { type: 'scan'; scope?: ScanScope; generation?: number }
   | { type: 'cancel-scan' }
-  | { type: 'apply'; system: DesignSystem; options?: ApplyOptions }
+  | { type: 'apply'; system: DesignSystem; options?: ApplyOptions; requestId?: number; draftFingerprint?: string }
   | { type: 'preview'; system: DesignSystem; options?: ApplyOptions; nonce?: number }
   | {
       type: 'preview-merge-impact'
@@ -47,13 +47,13 @@ export type UIToPlugin =
 
 /** Messages sent from the sandbox (code.ts) -> UI iframe. */
 export type PluginToUI =
-  | { type: 'inventory'; inventory: Inventory }
-  | { type: 'scan-cancelled' }
-  | { type: 'apply-result'; result: ApplyResult; verify?: VerifySnapshot }
-  | { type: 'apply-progress'; progress: ApplyProgress }
+  | { type: 'inventory'; inventory: Inventory; generation?: number }
+  | { type: 'scan-cancelled'; generation?: number }
+  | { type: 'apply-result'; result: ApplyResult; verify?: VerifySnapshot; requestId?: number; draftFingerprint?: string }
+  | { type: 'apply-progress'; progress: ApplyProgress; requestId?: number; draftFingerprint?: string }
   | { type: 'preview-result'; result: PreviewResult; nonce?: number }
   | { type: 'merge-impact-result'; suggestionId: string; result: MergeDocumentImpact; nonce: number }
-  | { type: 'scan-progress'; done: number; total: number }
+  | { type: 'scan-progress'; done: number; total: number; generation?: number }
   | { type: 'settings'; settings: Partial<PluginSettings> | null }
   | { type: 'snapshots-result'; operation: SnapshotOperation; history: SnapshotHistory }
   | { type: 'snapshots-error'; operation: SnapshotOperation; code: SnapshotStorageErrorCode }

@@ -15,9 +15,13 @@ const htmlInlinePlugin = {
     build.onEnd(async (result) => {
       if (result.errors.length) return
       const js = result.outputFiles?.find((f) => f.path.endsWith('.js'))?.text ?? ''
+      const css = await readFile('src/ui/styles.css', 'utf8')
       const template = await readFile('src/ui.html', 'utf8')
       await mkdir('dist', { recursive: true })
-      await writeFile('dist/ui.html', template.replace('<!--SCRIPT-->', () => `<script>${js}</script>`))
+      // Function-form replacements so `$`-sequences in CSS/JS aren't treated as
+      // special replacement patterns. Single-file output for the Figma iframe.
+      const html = template.replace('<!--STYLES-->', () => css).replace('<!--SCRIPT-->', () => `<script>${js}</script>`)
+      await writeFile('dist/ui.html', html)
       console.log('built dist/ui.html')
     })
   },

@@ -1,5 +1,6 @@
-// Reusable UI primitives styled by the design system in src/ui.html.
-// Dark theme, green accent — matches the LintSense visual language.
+// Reusable UI primitives styled by the "Spectrum" design system in
+// src/ui/styles.css. Chrome is neutral near-black; color comes from the user's
+// scanned content (SwatchRail / SwatchChip), not from the UI itself.
 
 import { Fragment, type ReactNode } from 'react'
 
@@ -72,6 +73,23 @@ export function CheckIcon({ size = 14 }: { size?: number }) {
       strokeLinejoin="round"
     >
       <path d="M20 6 9 17l-5-5" />
+    </svg>
+  )
+}
+
+export function CloseIcon({ size = 15 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M18 6 6 18M6 6l12 12" />
     </svg>
   )
 }
@@ -411,5 +429,62 @@ export function ContrastBadge({ ratio, large = false, title }: { ratio: number; 
     >
       {pass ? 'AA' : '!'} {ratio.toFixed(1)}
     </span>
+  )
+}
+
+// --- spectrum primitives ----------------------------------------------------
+// The user's scanned palette IS the visual identity. These render real content
+// color so the neutral chrome can stay out of the way.
+
+/** Full-bleed rail of scanned colors — the signature hero on Start/Overview,
+ *  echoed (compact) inside rows. Renders an empty placeholder before a scan. */
+export function SwatchRail({ colors, compact = false, label }: { colors: string[]; compact?: boolean; label?: string }) {
+  if (colors.length === 0) {
+    return (
+      <div className="swatch-rail empty" role="img" aria-label={label ?? 'No colors yet'}>
+        {label ?? '—'}
+      </div>
+    )
+  }
+  return (
+    <div className={`swatch-rail${compact ? ' compact' : ''}`} role="img" aria-label={label ?? `${colors.length} colors`}>
+      {colors.map((hex, i) => (
+        <span key={`${hex}-${i}`} className="swatch-rail-seg" style={{ background: hex }} title={hex} />
+      ))}
+    </div>
+  )
+}
+
+/** A single color chip with monospaced hex and an optional name. */
+export function SwatchChip({ hex, name, small = false }: { hex: string; name?: ReactNode; small?: boolean }) {
+  return (
+    <span className="swatch-chip">
+      <span className={`swatch-chip-dot${small ? ' sm' : ''}`} style={{ background: hex }} aria-hidden="true" />
+      <span className="swatch-chip-meta">
+        <span className="swatch-chip-hex">{hex}</span>
+        {name != null && <span className="swatch-chip-name">{name}</span>}
+      </span>
+    </span>
+  )
+}
+
+/** Right-anchored inspector drawer (Library). Slides in over the workspace;
+ *  scrim or the close button dismiss it. Keyboard/focus handling is layered on
+ *  in the polish slice. */
+export function Drawer({ open, title, onClose, children }: { open: boolean; title: ReactNode; onClose: () => void; children: ReactNode }) {
+  if (!open) return null
+  return (
+    <>
+      <div className="drawer-scrim" onClick={onClose} aria-hidden="true" />
+      <aside className="drawer" role="dialog" aria-modal="true" aria-label={typeof title === 'string' ? title : undefined}>
+        <div className="drawer-head">
+          <span className="drawer-title">{title}</span>
+          <button type="button" className="drawer-close" aria-label="Close" onClick={onClose}>
+            <CloseIcon />
+          </button>
+        </div>
+        <div className="drawer-body">{children}</div>
+      </aside>
+    </>
   )
 }
