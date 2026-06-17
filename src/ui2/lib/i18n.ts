@@ -41,9 +41,12 @@ const dict = {
     ru: 'Просканируйте страницу, выделение или весь файл, чтобы собрать цвета и типографику в систему.',
   },
 
-  // post-scan summary (placeholder until the system canvas lands in M2)
-  scannedTitle: { en: 'Scan complete', ru: 'Скан завершён' },
-  scannedSummary: { en: '{colors} colors · {type} text tokens', ru: '{colors} цветов · {type} текстовых токенов' },
+  // system canvas
+  building: { en: 'Building system…', ru: 'Сборка системы…' },
+  canvasPrimitives: { en: 'Primitives', ru: 'Примитивы' },
+  canvasSemantic: { en: 'Semantic', ru: 'Семантика' },
+  canvasType: { en: 'Text styles', ru: 'Текстовые стили' },
+  canvasEmpty: { en: 'Nothing here.', ru: 'Здесь пусто.' },
 } as const
 
 export type StringKey = keyof typeof dict

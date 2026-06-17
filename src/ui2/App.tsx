@@ -10,12 +10,14 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { PluginToUI } from '../shared/messages'
-import type { Inventory, PluginSettings, ScanScope } from '../shared/types'
+import type { DesignSystem, Inventory, PluginSettings, ScanScope } from '../shared/types'
 import { post } from './lib/messaging'
 import { makeT, type Locale } from './lib/i18n'
 import { DEFAULTS } from './lib/settings'
-import { Banner, Button, Drawer, Field, IconButton, Progress, Section, Segmented, Select, Swatch } from './components'
+import { buildDraft, type Naming } from './lib/pipeline'
+import { Banner, Button, Drawer, Field, IconButton, Progress, Section, Segmented, Select, Spinner } from './components'
 import { GearIcon, ScanIcon } from './icons'
+import { SystemCanvas } from './surfaces/SystemCanvas'
 
 export function App() {
   const [settings, setSettings] = useState<PluginSettings>(DEFAULTS)
@@ -26,6 +28,8 @@ export function App() {
   const [inventory, setInventory] = useState<Inventory | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [showSettings, setShowSettings] = useState(false)
+  const [system, setSystem] = useState<DesignSystem | null>(null)
+  const [building, setBuilding] = useState(false)
 
   const loadedRef = useRef(false)
   const scanGenerationRef = useRef(0)
@@ -82,10 +86,42 @@ export function App() {
     post({ type: 'save-settings', settings })
   }, [settings])
 
+  const naming = useMemo<Naming>(
+    () => ({ scale: settings.scale, neutralFamily: settings.neutralFamily }),
+    [settings.scale, settings.neutralFamily],
+  )
+
+  // Build the immutable base system from the inventory, fully offline. Re-runs
+  // when the inventory or the inputs that shape it (ΔE, semantic, naming) change.
+  // Cancels stale builds so only the latest result is shown.
+  useEffect(() => {
+    if (!inventory) {
+      setSystem(null)
+      return
+    }
+    let cancelled = false
+    setBuilding(true)
+    buildDraft(inventory, { mergeDeltaE: settings.mergeDeltaE, semantic: settings.semantic, naming })
+      .then((draft) => {
+        if (cancelled) return
+        setSystem(draft.system)
+        setBuilding(false)
+      })
+      .catch((e) => {
+        if (cancelled) return
+        setError(e instanceof Error ? e.message : String(e))
+        setBuilding(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [inventory, settings.mergeDeltaE, settings.semantic, naming])
+
   function onScan() {
     setError(null)
     setBusy(true)
     setScanProgress(null)
+    setSystem(null)
     scanGenerationRef.current += 1
     post({ type: 'scan', scope, generation: scanGenerationRef.current })
   }
@@ -145,15 +181,15 @@ export function App() {
               {t('cancel')}
             </Button>
           </Section>
-        ) : inventory ? (
-          <Section title={t('scannedTitle')}>
-            <p className="muted text-sm">{t('scannedSummary', { colors: inventory.colors.length, type: inventory.type.length })}</p>
-            <div className="cluster">
-              {inventory.colors.slice(0, 16).map((c) => (
-                <Swatch key={c.id} hex={c.hex} />
-              ))}
-            </div>
+        ) : building ? (
+          <Section title={t('building')}>
+            <span className="cluster">
+              <Spinner />
+              <span className="muted text-sm">{t('building')}</span>
+            </span>
           </Section>
+        ) : system ? (
+          <SystemCanvas system={system} t={t} />
         ) : (
           <EmptyScan onScan={onScan} t={t} />
         )}
