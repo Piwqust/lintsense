@@ -260,8 +260,32 @@ export function Drawer({ title, onClose, children, footer }: DrawerProps) {
   const panelRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
+    function focusable(): HTMLElement[] {
+      const panel = panelRef.current
+      if (!panel) return []
+      return [...panel.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter(
+        (el) => !el.hasAttribute('disabled') && el.offsetParent !== null,
+      )
+    }
     function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape') {
+        onClose()
+        return
+      }
+      // Trap Tab focus inside the open drawer so the keyboard never escapes it.
+      if (e.key !== 'Tab') return
+      const items = focusable()
+      if (items.length === 0) return
+      const first = items[0]
+      const last = items[items.length - 1]
+      const active = document.activeElement as HTMLElement | null
+      if (e.shiftKey && (active === first || active === panelRef.current)) {
+        e.preventDefault()
+        last.focus()
+      } else if (!e.shiftKey && active === last) {
+        e.preventDefault()
+        first.focus()
+      }
     }
     document.addEventListener('keydown', onKey)
     panelRef.current?.focus()

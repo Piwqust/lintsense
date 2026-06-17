@@ -13,10 +13,6 @@ const dict = {
   settings: { en: 'Settings', ru: 'Настройки' },
   done: { en: 'Done', ru: 'Готово' },
   language: { en: 'Language', ru: 'Язык' },
-  settingsMore: {
-    en: 'Naming, theming, policy, and AI settings arrive with later milestones.',
-    ru: 'Именование, темы, политика и настройки ИИ появятся в следующих этапах.',
-  },
 
   // scan / command bar
   scopeLabel: { en: 'Scan scope', ru: 'Область скана' },
@@ -185,6 +181,62 @@ const dict = {
   aiReviewCopy: { en: 'Copy review prompt', ru: 'Скопировать промпт проверки' },
   aiReviewApply: { en: 'Apply {n} suggestion(s)', ru: 'Применить предложений: {n}' },
   aiReviewRun: { en: 'Review roles', ru: 'Проверить роли' },
+
+  // settings (M7)
+  setGeneral: { en: 'General', ru: 'Основные' },
+  setScale: { en: 'Naming scale', ru: 'Шкала именования' },
+  setNeutral: { en: 'Neutral family', ru: 'Семейство нейтральных' },
+  setMergeDeltaE: { en: 'Merge ΔE tolerance', ru: 'Допуск слияния ΔE' },
+  setBuildApply: { en: 'Build & apply', ru: 'Сборка и применение' },
+  setSemantic: { en: 'Generate semantic roles', ru: 'Генерировать семантические роли' },
+  setThemeMode: { en: 'Light + Dark modes', ru: 'Светлый + тёмный режимы' },
+  setHidePrimitives: { en: 'Hide primitives on apply', ru: 'Скрывать примитивы при применении' },
+  setRebindLayers: { en: 'Rebind layers on apply', ru: 'Перепривязывать слои при применении' },
+  setCreateStyles: { en: 'Also create paint styles', ru: 'Также создавать стили заливки' },
+  setDevMode: { en: 'Developer verification', ru: 'Проверка для разработчиков' },
+  setCustomRules: { en: 'Custom naming rules', ru: 'Свои правила именования' },
+  setCustomRulesHint: { en: 'Free-text hints passed to the AI prompt.', ru: 'Текстовые подсказки для ИИ-промпта.' },
+  setPolicy: { en: 'Growth policy', ru: 'Политика роста' },
+  polMaxColors: { en: 'Max color primitives', ru: 'Макс. цветовых примитивов' },
+  polMaxRoles: { en: 'Max semantic roles', ru: 'Макс. семантических ролей' },
+  polMaxText: { en: 'Max text styles', ru: 'Макс. текстовых стилей' },
+  polMaxSteps: { en: 'Max steps per family', ru: 'Макс. шагов на семейство' },
+  polEnforceVocab: { en: 'Enforce semantic vocabulary', ru: 'Требовать семантический словарь' },
+  polPrefixes: { en: 'Allowed role prefixes', ru: 'Разрешённые префиксы ролей' },
+  polPrefixesHint: { en: 'Comma-separated, lowercase.', ru: 'Через запятую, строчными.' },
+  polExceptions: { en: 'Exceptions', ru: 'Исключения' },
+  polRemoveException: { en: 'Remove exception', ru: 'Удалить исключение' },
+  polNoExceptions: { en: 'No policy exceptions.', ru: 'Исключений политики нет.' },
+
+  // maintenance (M7)
+  maintTitle: { en: 'History & maintenance', ru: 'История и обслуживание' },
+  loading: { en: 'Loading…', ru: 'Загрузка…' },
+  snapTitle: { en: 'Snapshots', ru: 'Снимки' },
+  snapSave: { en: 'Save snapshot', ru: 'Сохранить снимок' },
+  snapEmpty: { en: 'No snapshots yet.', ru: 'Снимков пока нет.' },
+  snapCounts: { en: '{c} colors · {r} roles · {x} text', ru: '{c} цветов · {r} ролей · {x} текста' },
+  snapDelete: { en: 'Delete', ru: 'Удалить' },
+  driftTitle: { en: 'Drift since baseline', ru: 'Изменения от базовой версии' },
+  driftNoBaseline: { en: 'Save a snapshot to track drift.', ru: 'Сохраните снимок, чтобы отслеживать изменения.' },
+  driftUnchanged: { en: 'No change since the latest snapshot', ru: 'Без изменений с последнего снимка' },
+  driftNewColors: { en: '{n} new colors', ru: 'новых цветов: {n}' },
+  driftNewText: { en: '{n} new text styles', ru: 'новых текстовых стилей: {n}' },
+  driftTrend: { en: 'Δ colors {c} · roles {r} · text {x}', ru: 'Δ цвета {c} · роли {r} · текст {x}' },
+  cleanupTitle: { en: 'Legacy typography cleanup', ru: 'Очистка устаревшей типографики' },
+  cleanupHint: {
+    en: 'Remove only LintSense-managed typography Variables left over from older versions.',
+    ru: 'Удаляет только управляемые LintSense переменные типографики из старых версий.',
+  },
+  cleanupPreview: { en: 'Find candidates', ru: 'Найти кандидатов' },
+  cleanupNone: { en: 'Nothing to clean up.', ru: 'Очищать нечего.' },
+  cleanupRun: { en: 'Delete {n} variable(s)', ru: 'Удалить переменных: {n}' },
+  cleanupDone: { en: 'Removed {removed}, skipped {skipped}.', ru: 'Удалено {removed}, пропущено {skipped}.' },
+  exportTitle: { en: 'Export', ru: 'Экспорт' },
+  exportHint: { en: 'Copy the system as W3C DTCG design tokens.', ru: 'Скопировать систему как токены W3C DTCG.' },
+  exportDtcg: { en: 'Copy DTCG JSON', ru: 'Скопировать DTCG JSON' },
+
+  // resize (M7)
+  resize: { en: 'Resize window', ru: 'Изменить размер окна' },
 } as const
 
 export type StringKey = keyof typeof dict

@@ -25,17 +25,20 @@ import type {
   DesignSystem,
   Inventory,
   KeyColors,
+  LegacyTypographyCleanupPreview,
+  LegacyTypographyCleanupResult,
   MergeGroup,
   PluginSettings,
   PreviewResult,
   ScanScope,
+  SnapshotHistory,
   VerifySnapshot,
 } from '../shared/types'
 import type { ModeKey } from '../core/overlay'
 import type { LiveProvider } from '../core/ai'
 import { cacheAiReviewDecisions, type AiReviewDecision, type AiReviewPlan } from '../core/aiReview'
 import { post } from './lib/messaging'
-import { makeT, type Locale } from './lib/i18n'
+import { makeT } from './lib/i18n'
 import { DEFAULTS } from './lib/settings'
 import { buildDraft, type KeyColorIds, type Naming } from './lib/pipeline'
 import { suggestKeyColors } from '../core/heuristic'
@@ -56,14 +59,17 @@ import {
   type Overlays,
   type RenameScope,
 } from './state/curation'
-import { Banner, Button, Drawer, Field, IconButton, Progress, Section, Segmented, Select, Spinner, Toggle } from './components'
-import { GearIcon, ScanIcon, SparkleIcon } from './icons'
+import { Banner, Button, Field, IconButton, Progress, Section, Segmented, Select, Spinner, Toggle } from './components'
+import { GearIcon, HistoryIcon, ScanIcon, SparkleIcon } from './icons'
 import type { SessionCredentials } from './lib/aiClient'
 import { SystemCanvas } from './surfaces/SystemCanvas'
 import { AttentionPanel, type MergeImpactState } from './surfaces/AttentionPanel'
 import { Inspector, type InspectTarget } from './surfaces/Inspector'
 import { PreviewApply } from './surfaces/PreviewApply'
 import { AiPanel } from './surfaces/AiPanel'
+import { SettingsPanel } from './surfaces/SettingsPanel'
+import { MaintenancePanel } from './surfaces/MaintenancePanel'
+import { ResizeHandle } from './surfaces/ResizeHandle'
 
 export function App() {
   const [settings, setSettings] = useState<PluginSettings>(DEFAULTS)
@@ -85,6 +91,13 @@ export function App() {
   // AI: session-only provider credentials (never persisted) + panel visibility.
   const [credentials, setCredentials] = useState<SessionCredentials>({})
   const [showAi, setShowAi] = useState(false)
+
+  // Maintenance: snapshots history, drift, legacy cleanup.
+  const [showMaintenance, setShowMaintenance] = useState(false)
+  const [snapshotHistory, setSnapshotHistory] = useState<SnapshotHistory | null>(null)
+  const [snapshotError, setSnapshotError] = useState<string | null>(null)
+  const [cleanupPreview, setCleanupPreview] = useState<LegacyTypographyCleanupPreview | null>(null)
+  const [cleanupResult, setCleanupResult] = useState<LegacyTypographyCleanupResult | null>(null)
   const [inspect, setInspect] = useState<InspectTarget | null>(null)
   const [inspectMode, setInspectMode] = useState<ModeKey>('light')
   const [impacts, setImpacts] = useState<Record<string, MergeImpactState>>({})
@@ -171,6 +184,16 @@ export function App() {
         setVerify(msg.verify ?? null)
         if (fp) setAppliedFingerprints((prev) => new Set(prev).add(fp))
         activeApplyRef.current = null
+      } else if (msg.type === 'snapshots-result') {
+        setSnapshotError(null)
+        setSnapshotHistory(msg.history)
+      } else if (msg.type === 'snapshots-error') {
+        setSnapshotError(msg.code)
+      } else if (msg.type === 'legacy-typography-cleanup-preview') {
+        setCleanupPreview(msg.preview)
+      } else if (msg.type === 'legacy-typography-cleanup-result') {
+        setCleanupResult(msg.result)
+        setCleanupPreview(null)
       } else if (msg.type === 'error') {
         setBusy(false)
         setScanProgress(null)
@@ -341,6 +364,22 @@ export function App() {
     })
   }
 
+  // --- maintenance handlers ---
+  function openMaintenance() {
+    setShowMaintenance(true)
+    setSnapshotHistory(null)
+    setCleanupPreview(null)
+    setCleanupResult(null)
+    post({ type: 'load-snapshots' })
+  }
+  const onSaveSnapshot = () => {
+    if (!final) return
+    post({ type: 'save-snapshot', system: final, inventory: inv, policyExceptionCount: settings.policy.exceptions.length })
+  }
+  const onDeleteSnapshot = (id: string) => post({ type: 'delete-snapshot', id })
+  const onPreviewCleanup = () => post({ type: 'preview-legacy-typography-cleanup' })
+  const onRunCleanup = (ids: string[]) => post({ type: 'apply-legacy-typography-cleanup', ids })
+
   // Read-only document impact of one suggestion: replay the curated base with /
   // without it and ask the sandbox to estimate the binding delta (nonce-guarded).
   const onRequestImpact = (id: string) => {
@@ -432,6 +471,11 @@ export function App() {
         {inventory ? (
           <IconButton label={t('aiTitle')} onClick={() => setShowAi(true)}>
             <SparkleIcon />
+          </IconButton>
+        ) : null}
+        {final ? (
+          <IconButton label={t('maintTitle')} onClick={openMaintenance}>
+            <HistoryIcon />
           </IconButton>
         ) : null}
         <IconButton label={t('settings')} onClick={() => setShowSettings(true)}>
@@ -577,29 +621,27 @@ export function App() {
         />
       ) : null}
 
-      {showSettings ? (
-        <Drawer
-          title={t('settings')}
-          onClose={() => setShowSettings(false)}
-          footer={
-            <Button variant="primary" onClick={() => setShowSettings(false)}>
-              {t('done')}
-            </Button>
-          }
-        >
-          <Field label={t('language')}>
-            <Select
-              value={settings.locale}
-              onChange={(e) => set('locale', e.target.value as Locale)}
-              options={[
-                { value: 'en', label: 'English' },
-                { value: 'ru', label: 'Русский' },
-              ]}
-            />
-          </Field>
-          <p className="subtle text-sm">{t('settingsMore')}</p>
-        </Drawer>
+      {showMaintenance && final && inventory ? (
+        <MaintenancePanel
+          t={t}
+          settings={settings}
+          system={final}
+          inventory={inventory}
+          history={snapshotHistory}
+          snapshotError={snapshotError}
+          cleanupPreview={cleanupPreview}
+          cleanupResult={cleanupResult}
+          onSaveSnapshot={onSaveSnapshot}
+          onDeleteSnapshot={onDeleteSnapshot}
+          onPreviewCleanup={onPreviewCleanup}
+          onRunCleanup={onRunCleanup}
+          onClose={() => setShowMaintenance(false)}
+        />
       ) : null}
+
+      {showSettings ? <SettingsPanel t={t} settings={settings} set={set} onClose={() => setShowSettings(false)} /> : null}
+
+      <ResizeHandle label={t('resize')} />
     </div>
   )
 }
