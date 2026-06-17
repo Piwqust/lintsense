@@ -175,7 +175,12 @@ Agent may decide:
   naming behavior from Features 06 and 07.
 - Changes shows exact staged writes, preview counts, blockers, Apply progress,
   post-Apply result, skipped/errors, and snapshot history.
-- Full-system AI generation is absent from the primary route.
+- Full-system AI generation remains a prominent, optional action on Overview
+  (the advanced compatibility path), launched as an overlay over the workspace;
+  it is never a required stage and never blocks the local-first flow.
+  (Reconciled 2026-06-17: this supersedes the original "AI generation is absent
+  from the primary route" criterion per the locked "Spectrum" redesign decision
+  to keep full-system AI prominent for one release. No new AI data scope.)
 - Compact AI review sends only unresolved semantic items, compact contexts, and
   allowlisted targets.
 - Existing settings, snapshots, deviation resolutions, and AI cache entries load

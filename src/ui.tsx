@@ -16,7 +16,6 @@ import {
 } from './core/ai'
 import { clusterAll } from './core/cluster'
 import { buildDeviationInbox, resolveDeviation } from './core/deviations'
-import { estimateResult } from './core/estimate'
 import { buildHeuristicSystem, restoreDistinctInventoryValues, suggestKeyColors, withLocalMergeSuggestions } from './core/heuristic'
 import { fingerprintSystem, replayMergeSuggestions } from './core/merge'
 import { deriveDarkMode } from './core/modes'
@@ -26,7 +25,6 @@ import { annotatePages } from './core/pages'
 import { applyAliases, applyRenames, type AliasOverrides, type ModeKey, type RenameMaps } from './core/overlay'
 import { buildPrompt, parseSystem } from './core/prompt'
 import { reconcileText } from './core/reconcile'
-import { groupByHue } from './core/ramp'
 import { validateSystem } from './core/validate'
 import { generateSystem, keyFor, modelFor, type SessionCredentials } from './ui/aiClient'
 import type { PluginToUI, UIToPlugin } from './shared/messages'
@@ -50,28 +48,10 @@ import type {
   SnapshotHistory,
   SnapshotOperation,
   SnapshotStorageErrorCode,
-  TokenPolicy,
   VerifySnapshot,
 } from './shared/types'
-import {
-  CheckIcon,
-  CopyIcon,
-  Field,
-  GearIcon,
-  LayersIcon,
-  ProgressBar,
-  Ramp,
-  RestartIcon,
-  Row,
-  Section,
-  Segmented,
-  Select,
-  Specimen,
-  SparkIcon,
-  Stepper,
-  Toggle,
-} from './ui/components'
-import { makeT, type Locale, type StringKey, type Translator } from './ui/i18n'
+import { CheckIcon, CopyIcon, Field, GearIcon, ProgressBar, RestartIcon, Section, Select, SparkIcon } from './ui/components'
+import { makeT, type StringKey, type Translator } from './ui/i18n'
 import { buildDraftChangeSet } from './ui/model/changeSet'
 import { selectManagerBadges, selectTransformationCounts } from './ui/state/selectors'
 import {
@@ -87,17 +67,16 @@ import { Overview } from './ui/screens/Overview'
 import { Inbox } from './ui/screens/Inbox'
 import { Library } from './ui/screens/Library'
 import { Changes } from './ui/screens/Changes'
+import { Settings } from './ui/screens/Settings'
 import { copyText } from './ui/clipboard'
+import { PROVIDERS, writeProviderModel } from './ui/providers'
 import { DEFAULTS, redactSettings } from './ui/settings'
 
 function post(message: UIToPlugin): void {
   parent.postMessage({ pluginMessage: message }, '*')
 }
 
-const SAMPLE = 'The quick brown fox'
-
 type KeyRole = 'brand' | 'background' | 'text'
-const KEY_ROLES: KeyRole[] = ['brand', 'background', 'text']
 const MANAGER_ROUTES: WorkspaceRoute[] = ['overview', 'inbox', 'library', 'changes']
 const MANAGER_ROUTE_LABELS: Record<WorkspaceRoute, StringKey> = {
   overview: 'routeOverview',
@@ -126,7 +105,6 @@ function App() {
   const [credentials, setCredentials] = useState<SessionCredentials>({})
   const t = useMemo(() => makeT(settings.locale), [settings.locale])
   const loadedRef = useRef(false)
-  void Review
 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -134,10 +112,9 @@ function App() {
   const [groups, setGroups] = useState<MergeGroup[]>([])
   const [groupsReady, setGroupsReady] = useState(false)
   const [accepted, setAccepted] = useState<Record<string, boolean>>({})
-  // Key colors the user assigns in Review (role -> RawColor id), so role detection
-  // isn't left to guessing. `activeRole` is the slot a swatch tap fills.
+  // Suggested key colors (role -> RawColor id) seeded from the palette; fed into
+  // the heuristic generator and the AI prompt so role detection isn't pure guess.
   const [keyColors, setKeyColors] = useState<Partial<Record<KeyRole, string>>>({})
-  const [activeRole, setActiveRole] = useState<KeyRole>('brand')
   const [system, setSystem] = useState<DesignSystem | null>(null)
   // Curation state for the generated system: which merge suggestions are applied,
   // and a name-keyed rename overlay applied AFTER merges (so toggling a merge
@@ -536,15 +513,6 @@ function App() {
   function cancelScan() {
     post({ type: 'cancel-scan' })
   }
-  function assignKeyColor(id: string) {
-    setKeyColors((k) => ({ ...k, [activeRole]: k[activeRole] === id ? undefined : id }))
-  }
-  function instantDraft() {
-    if (!inventory) return
-    finalize(buildHeuristicSystem(inventory, acceptedGroups, keyHexes, naming))
-  }
-  void assignKeyColor
-  void instantDraft
   function finalize(s: DesignSystem) {
     // The AI prompt omits line-height/letter-spacing/case/decoration to save
     // tokens; reconcile fills them back from each token's source nodes. This is
@@ -616,7 +584,6 @@ function App() {
     setGroups([])
     setGroupsReady(false)
     setKeyColors({})
-    setActiveRole('brand')
     setSystem(null)
     setMergeAccepted({})
     setApplyStarted(false)
@@ -713,7 +680,7 @@ function App() {
       )}
 
       {showSettings ? (
-        <SettingsSheet
+        <Settings
           t={t}
           settings={settings}
           set={set}
@@ -942,539 +909,6 @@ function ResizeGrip() {
       <path d="M6 16L16 6M11 16L16 11" stroke="currentColor" strokeWidth="1.3" fill="none" strokeLinecap="round" />
     </svg>
   )
-}
-
-// --- settings (single grouped sheet, advanced collapsed) --------------------
-
-function SettingsSheet(props: {
-  t: Translator
-  settings: PluginSettings
-  set: <K extends keyof PluginSettings>(k: K, v: PluginSettings[K]) => void
-  onCopy: () => void
-  onReset: () => void
-}) {
-  const { t, settings, set, onCopy, onReset } = props
-  const setPolicy = <K extends keyof TokenPolicy>(key: K, value: TokenPolicy[K]) => set('policy', { ...settings.policy, [key]: value })
-  const settingsProvider = settings.provider
-  const settingsLiveProvider = (settingsProvider === 'copy-paste' ? 'anthropic' : settingsProvider) as LiveProvider
-  const settingsProviderMeta = PROVIDER_CAPABILITIES[settingsLiveProvider]
-  const settingsCurrentModel = modelFor(settingsLiveProvider, settings)
-  const settingsLocalBaseUrl = normalizeLocalBaseUrl(settings.baseUrl)
-  const settingsAnthropicModel = (ANTHROPIC_MODELS as readonly string[]).includes(settingsCurrentModel)
-    ? settingsCurrentModel
-    : DEFAULT_ANTHROPIC_MODEL
-  return (
-    <>
-      <div className="body">
-        <Section>{t('secGeneration')}</Section>
-        <div className="card">
-          <Row label={t('semanticTokens')}>
-            <Toggle checked={settings.semantic} onChange={(v) => set('semantic', v)} label={t('semanticTokens')} />
-          </Row>
-          <Row label={t('applyToLayers')}>
-            <Toggle checked={settings.rebindLayers} onChange={(v) => set('rebindLayers', v)} label={t('applyToLayers')} />
-          </Row>
-          <Row label={t('createStyles')}>
-            <Toggle checked={settings.createStyles} onChange={(v) => set('createStyles', v)} label={t('createStyles')} />
-          </Row>
-        </div>
-        <p className="hint">{t('applyToLayersHint')}</p>
-        <p className="hint">{t('createStylesHint')}</p>
-
-        <Section>{t('secAi')}</Section>
-        <div className="card">
-          <Row label={t('provider')}>
-            <Select
-              value={settingsProvider}
-              onChange={(provider) => set('provider', provider)}
-              options={PROVIDERS.map((provider) => ({ value: provider, label: t(`prov_${provider}` as StringKey) }))}
-            />
-          </Row>
-          {settingsProvider === 'local' && (
-            <>
-              <Row label={t('baseUrl')}>
-                <Select
-                  options={[
-                    ...(!settingsLocalBaseUrl && settings.baseUrl ? [{ value: settings.baseUrl, label: t('localServerUnsupported') }] : []),
-                    { value: LOCAL_BASE_URLS[0], label: t('localServerOllama') },
-                    { value: LOCAL_BASE_URLS[1], label: t('localServerLmStudio') },
-                  ]}
-                  value={settingsLocalBaseUrl ?? settings.baseUrl}
-                  onChange={(value) => set('baseUrl', value)}
-                />
-              </Row>
-              <Row label={t('model')}>
-                <Field
-                  value={settingsCurrentModel}
-                  placeholder={t('localModelPlaceholder')}
-                  ariaLabel={t('model')}
-                  onChange={(value) => writeProviderModel(settings, set, 'local', value)}
-                />
-              </Row>
-            </>
-          )}
-          {settingsProvider === 'anthropic' && (
-            <Row label={t('model')}>
-              <Select
-                options={ANTHROPIC_MODELS.map((model) => ({ value: model, label: model }))}
-                value={settingsAnthropicModel}
-                onChange={(value) => writeProviderModel(settings, set, 'anthropic', value)}
-              />
-            </Row>
-          )}
-          {settingsProvider !== 'copy-paste' && settingsProvider !== 'local' && settingsProvider !== 'anthropic' && (
-            <Row label={t('model')}>
-              <Field
-                value={settingsCurrentModel}
-                placeholder={settingsProviderMeta.defaultModel}
-                ariaLabel={t('model')}
-                onChange={(value) => writeProviderModel(settings, set, settingsLiveProvider, value)}
-              />
-            </Row>
-          )}
-        </div>
-        <p className="hint">{t('aiSettingsHint')}</p>
-        {settingsProvider !== 'copy-paste' && settingsProvider !== 'local' && settingsProvider !== 'anthropic' && (
-          <p className="hint">{settingsProviderMeta.models.join(' · ')}</p>
-        )}
-
-        <Section>{t('policySettingsTitle')}</Section>
-        <div className="card">
-          <Row label={t('policyColorBudget')}>
-            <Stepper
-              value={settings.policy.maxColorPrimitives}
-              min={4}
-              max={128}
-              onChange={(value) => setPolicy('maxColorPrimitives', value)}
-            />
-          </Row>
-          <Row label={t('policySemanticBudget')}>
-            <Stepper
-              value={settings.policy.maxSemanticRoles}
-              min={4}
-              max={128}
-              onChange={(value) => setPolicy('maxSemanticRoles', value)}
-            />
-          </Row>
-          <Row label={t('policyTextBudget')}>
-            <Stepper value={settings.policy.maxTextStyles} min={4} max={96} onChange={(value) => setPolicy('maxTextStyles', value)} />
-          </Row>
-          <Row label={t('policyFamilyBudget')}>
-            <Stepper
-              value={settings.policy.maxColorStepsPerFamily}
-              min={2}
-              max={24}
-              onChange={(value) => setPolicy('maxColorStepsPerFamily', value)}
-            />
-          </Row>
-          <Row label={t('policyVocabulary')}>
-            <Toggle
-              checked={settings.policy.enforceSemanticVocabulary}
-              onChange={(value) => setPolicy('enforceSemanticVocabulary', value)}
-              label={t('policyVocabulary')}
-            />
-          </Row>
-        </div>
-        <Field
-          value={settings.policy.semanticPrefixes.join(', ')}
-          onChange={(value) =>
-            setPolicy(
-              'semanticPrefixes',
-              value
-                .split(',')
-                .map((item) => item.trim().toLowerCase())
-                .filter(Boolean),
-            )
-          }
-          ariaLabel={t('policyPrefixes')}
-          placeholder={t('policyPrefixesPlaceholder')}
-        />
-        <p className="hint">{t('policySettingsHint')}</p>
-
-        <details className="advanced">
-          <summary>{t('advanced')}</summary>
-          <div className="card">
-            <Row label={t('mergeDeltaELabel')}>
-              <Stepper value={settings.mergeDeltaE} min={0.5} max={6} step={0.5} onChange={(v) => set('mergeDeltaE', v)} />
-            </Row>
-            <Row label={t('hidePrimitivesLabel')}>
-              <Toggle checked={settings.hidePrimitives} onChange={(v) => set('hidePrimitives', v)} label={t('hidePrimitivesLabel')} />
-            </Row>
-          </div>
-          <Section>{t('secNaming')}</Section>
-          <div className="card">
-            <Row label={t('scaleLabel')}>
-              <Segmented
-                value={settings.scale}
-                onChange={(v) => set('scale', v)}
-                options={[
-                  { label: 'Tailwind', value: 'tailwind' },
-                  { label: '100–900', value: 'numeric' },
-                  { label: 'Radix', value: 'radix' },
-                ]}
-              />
-            </Row>
-            <Row label={t('neutralFamilyLabel')}>
-              <Select
-                value={settings.neutralFamily}
-                onChange={(v) => set('neutralFamily', v)}
-                options={[
-                  { label: 'Neutral', value: 'neutral' },
-                  { label: 'Gray', value: 'gray' },
-                  { label: 'Slate', value: 'slate' },
-                  { label: 'Zinc', value: 'zinc' },
-                  { label: 'Stone', value: 'stone' },
-                ]}
-              />
-            </Row>
-          </div>
-          <p className="hint">{t('scaleHint')}</p>
-
-          <Section>{t('secNamingRules')}</Section>
-          <Field
-            rows={3}
-            value={settings.customRules}
-            onChange={(v) => set('customRules', v)}
-            placeholder={t('namingRulesPlaceholder')}
-            ariaLabel={t('secNamingRules')}
-          />
-          <p className="hint">{t('namingRulesHint')}</p>
-        </details>
-
-        <Section>{t('secPreferences')}</Section>
-        <div className="card">
-          <Row label={t('language')}>
-            <Segmented
-              value={settings.locale}
-              onChange={(v: Locale) => set('locale', v)}
-              options={[
-                { label: 'EN', value: 'en' },
-                { label: 'RU', value: 'ru' },
-              ]}
-            />
-          </Row>
-          <Row label={t('devMode')}>
-            <Toggle checked={settings.devMode} onChange={(v) => set('devMode', v)} label={t('devMode')} />
-          </Row>
-        </div>
-      </div>
-      <div className="footer">
-        <button className="btn-ghost" onClick={onReset}>
-          {t('reset')}
-        </button>
-        <button className="btn" onClick={onCopy}>
-          {t('copySettings')}
-        </button>
-      </div>
-    </>
-  )
-}
-
-// --- 2. Review --------------------------------------------------------------
-
-function Review(props: {
-  t: Translator
-  inventory: Inventory
-  groups: MergeGroup[]
-  accepted: Record<string, boolean>
-  semantic: boolean
-  scale: PluginSettings['scale']
-  neutralFamily: PluginSettings['neutralFamily']
-  keyHexes: KeyColors
-  acceptedGroups: MergeGroup[]
-  keyColors: Partial<Record<KeyRole, string>>
-  activeRole: KeyRole
-  setActiveRole: (r: KeyRole) => void
-  onAssignColor: (id: string) => void
-  onToggle: (id: string) => void
-  onAcceptAll: (v: boolean) => void
-  onInstant: () => void
-  onGenerateAI: () => void
-}) {
-  const {
-    t,
-    inventory,
-    groups,
-    accepted,
-    semantic,
-    scale,
-    neutralFamily,
-    keyHexes,
-    acceptedGroups,
-    keyColors,
-    activeRole,
-    setActiveRole,
-    onAssignColor,
-    onToggle,
-    onAcceptAll,
-    onInstant,
-    onGenerateAI,
-  } = props
-  const hexOf = (id?: string) => (id ? inventory.colors.find((c) => c.id === id)?.hex : undefined)
-  const colorById = useMemo(() => new Map(inventory.colors.map((c) => [c.id, c])), [inventory])
-  const typeById = useMemo(() => new Map(inventory.type.map((tk) => [tk.id, tk])), [inventory])
-  const hueGroups = useMemo(() => groupByHue(inventory.colors, scale), [inventory, scale])
-  // Pass the same key colors + naming preset the Instant-draft builder uses, so
-  // the estimate matches what Generate emits (not a default-tailwind guess).
-  const est = useMemo(
-    () => estimateResult(inventory, acceptedGroups, semantic, keyHexes, { scale, neutralFamily }),
-    [inventory, acceptedGroups, semantic, keyHexes, scale, neutralFamily],
-  )
-  const pageStats = useMemo(() => {
-    const pages = inventory.meta.pages ?? []
-    if (pages.length <= 1) return []
-    return pages.map((p) => ({
-      name: p,
-      colors: inventory.colors.filter((c) => (c.pages ?? []).includes(p)).length,
-      type: inventory.type.filter((tk) => (tk.pages ?? []).includes(p)).length,
-    }))
-  }, [inventory])
-
-  const empty = inventory.colors.length === 0 && inventory.type.length === 0
-  if (empty) {
-    const reason = inventory.meta.reason
-    const emptyBody =
-      reason === 'empty_selection'
-        ? t('emptyBodySelection')
-        : reason === 'empty_file'
-          ? t('emptyBodyFile')
-          : reason === 'empty_page'
-            ? t('emptyBodyPage')
-            : t('emptyBody')
-    return (
-      <div className="body">
-        <div className="empty">
-          <div className="hero-icon">
-            <LayersIcon size={30} />
-          </div>
-          <h2>{t('emptyTitle')}</h2>
-          <p style={{ color: 'var(--muted)', maxWidth: 250, margin: 0 }}>{emptyBody}</p>
-        </div>
-      </div>
-    )
-  }
-
-  const acceptedCount = groups.filter((g) => accepted[g.id]).length
-  const typeReduction = Math.max(0, inventory.type.length - est.text)
-
-  return (
-    <>
-      <div className="body">
-        <div className="summary">
-          <b>{inventory.meta.pageName}</b> · {t('reviewCounts', { colors: inventory.colors.length, type: inventory.type.length })}
-        </div>
-        <div className="review-outcome">
-          <div className="outcome-cell">
-            <span>{t('sourceStyles')}</span>
-            <strong>{inventory.type.length}</strong>
-          </div>
-          <div className="outcome-arrow">→</div>
-          <div className="outcome-cell primary">
-            <span>{t('proposedStyles')}</span>
-            <strong>{est.text}</strong>
-          </div>
-          <div className={`reduction-badge${typeReduction > 0 ? ' active' : ''}`}>{t('stylesRemoved', { n: typeReduction })}</div>
-        </div>
-        <div className="preflight" style={{ marginBottom: pageStats.length ? 8 : 14 }}>
-          <div className="stat" style={{ borderBottom: 'none', padding: '4px 0' }}>
-            <span className="k">{t('willProduce')}</span>
-            <span className="v">{t('estimate', { p: est.primitives, s: est.semantic, t: est.text })}</span>
-          </div>
-        </div>
-
-        {pageStats.length > 0 && (
-          <div className="preflight" style={{ marginBottom: 14 }}>
-            <div className="section" style={{ margin: '2px 0 2px' }}>
-              {t('byPage')} · {pageStats.length}
-            </div>
-            {pageStats.map((p) => (
-              <div key={p.name} className="stat">
-                <span className="k" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {p.name}
-                </span>
-                <span className="v" style={{ fontWeight: 500, flex: '0 0 auto', marginLeft: 8 }}>
-                  {t('pageRow', { c: p.colors, t: p.type })}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {inventory.colors.length > 0 && (
-          <>
-            <Section>{t('keyColors')}</Section>
-            <div className="keyslots">
-              {KEY_ROLES.map((role) => {
-                const hex = hexOf(keyColors[role])
-                return (
-                  <button key={role} className={`keyslot${activeRole === role ? ' active' : ''}`} onClick={() => setActiveRole(role)}>
-                    <span className="dot" style={hex ? { background: hex } : { background: 'transparent', borderStyle: 'dashed' }} />
-                    {t(`role_${role}` as never)}
-                  </button>
-                )
-              })}
-            </div>
-            <p className="hint" style={{ marginBottom: 10 }}>
-              {t('keyColorsHint', { role: t(`role_${activeRole}` as never) })}
-            </p>
-
-            <Section>
-              {t('colors')} · {inventory.colors.length}
-            </Section>
-            {hueGroups.map((g) => (
-              <Ramp key={g.family} family={g.family} members={g.members} onPick={onAssignColor} selectedId={keyColors[activeRole]} />
-            ))}
-          </>
-        )}
-
-        {inventory.type.length > 0 && (
-          <>
-            <Section>
-              {t('typography')} · {inventory.type.length}
-            </Section>
-            <p className="hint type-cleanup-hint">{t('typeCleanupHint')}</p>
-            <details className="inventory-details">
-              <summary>{t('rawTypography')}</summary>
-              <div className="inventory-details-body">
-                {inventory.type.map((tk) => (
-                  <Specimen
-                    key={tk.id}
-                    sample={SAMPLE}
-                    fontFamily={tk.fontFamily}
-                    fontStyle={tk.fontStyle}
-                    fontSize={tk.fontSize}
-                    meta={
-                      <>
-                        <span>{Math.round(tk.fontSize)}px</span>
-                        <span>
-                          {tk.fontFamily} {tk.fontStyle}
-                        </span>
-                      </>
-                    }
-                  />
-                ))}
-              </div>
-            </details>
-          </>
-        )}
-
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
-          <Section>
-            {t('merges')} · {acceptedCount}/{groups.length}
-          </Section>
-          {groups.length > 0 && (
-            <div style={{ display: 'flex', gap: 6, marginTop: 12 }}>
-              <button className="btn-ghost" style={{ padding: '2px 6px', fontSize: 11 }} onClick={() => onAcceptAll(true)}>
-                {t('acceptAll')}
-              </button>
-              <button className="btn-ghost" style={{ padding: '2px 6px', fontSize: 11 }} onClick={() => onAcceptAll(false)}>
-                {t('acceptNone')}
-              </button>
-            </div>
-          )}
-        </div>
-        {groups.length === 0 ? (
-          <p className="hint">{t('noMerges')}</p>
-        ) : (
-          groups.map((g) => (
-            <MergeCard
-              key={g.id}
-              group={g}
-              on={!!accepted[g.id]}
-              colorById={colorById}
-              typeById={typeById}
-              onToggle={() => onToggle(g.id)}
-            />
-          ))
-        )}
-      </div>
-      <div className="footer">
-        <button className="btn-primary" onClick={onInstant}>
-          {t('instantDraft')}
-        </button>
-        <button className="btn-ghost" onClick={onGenerateAI}>
-          <SparkIcon size={12} />
-          {t('advancedAiDraft')}
-        </button>
-      </div>
-    </>
-  )
-}
-
-function MergeCard({
-  group,
-  on,
-  colorById,
-  typeById,
-  onToggle,
-}: {
-  group: MergeGroup
-  on: boolean
-  colorById: Map<string, Inventory['colors'][number]>
-  typeById: Map<string, Inventory['type'][number]>
-  onToggle: () => void
-}) {
-  // The survivor is the most-USED member (what the heuristic keeps), not
-  // members[0] — type members are sorted by size, so [0] is the largest, which
-  // would preview the wrong "after" size.
-  const survivorId =
-    group.kind === 'type'
-      ? group.members.reduce((b, id) => ((typeById.get(id)?.usage ?? 0) > (typeById.get(b)?.usage ?? 0) ? id : b), group.members[0])
-      : group.members[0]
-  const survivor = typeById.get(survivorId)
-  return (
-    <div className={`merge-card ${on ? 'on' : 'off'}`}>
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <div className="merge-kicker">
-          {group.kind === 'type'
-            ? `${survivor?.fontFamily ?? ''} ${survivor?.fontStyle ?? ''} · ${group.members.length} → 1`
-            : `${group.members.length} → 1`}
-        </div>
-        <div className="merge-vis">
-          <span className="merge-before">
-            {group.kind === 'color'
-              ? group.members.map((id) => {
-                  const c = colorById.get(id)
-                  return c ? <span key={id} className="dot" style={{ background: c.hex }} title={c.hex} /> : null
-                })
-              : group.members.map((id) => {
-                  const tk = typeById.get(id)
-                  return (
-                    <span key={id} className="chip">
-                      {tk ? `${Math.round(tk.fontSize)}px` : id}
-                    </span>
-                  )
-                })}
-          </span>
-          <span className="merge-arrow">→</span>
-          {group.kind === 'color' ? (
-            <span className="dot" style={{ background: colorById.get(survivorId)?.hex }} />
-          ) : (
-            <span className="chip">{survivor ? `${Math.round(survivor.fontSize)}px` : '1'}</span>
-          )}
-        </div>
-        <div className="merge-reason">{group.reason}</div>
-      </div>
-      <span className="merge-toggle">
-        <Toggle checked={on} onChange={onToggle} label={group.reason} />
-      </span>
-    </div>
-  )
-}
-
-// --- 3. Generate (AI) -------------------------------------------------------
-
-// Copy-paste is the no-network fallback. Hosted providers use the fixed relay.
-const PROVIDERS = Object.keys(PROVIDER_CAPABILITIES) as Provider[]
-
-function writeProviderModel(
-  settings: PluginSettings,
-  set: <K extends keyof PluginSettings>(k: K, v: PluginSettings[K]) => void,
-  provider: LiveProvider,
-  value: string,
-) {
-  const next = { ...settings.models, [provider]: value }
-  set('models', next)
 }
 
 // --- 3. Generate (AI) — its own step, reached from Review --------------------
