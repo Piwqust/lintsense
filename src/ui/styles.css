@@ -1141,6 +1141,119 @@ textarea.field {
   padding: 5px 24px 5px 8px;
 }
 
+/* Library: compact clickable rows that open the inspector drawer */
+.lib-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 8px;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+.lib-row:hover {
+  background: var(--raised);
+}
+.lib-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.lib-row.text {
+  min-height: 42px;
+}
+.lib-row-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.lib-row-name.bad {
+  color: var(--danger);
+}
+.lib-row-meta {
+  flex: 0 0 auto;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--faint);
+}
+.lib-row-meta.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+  text-transform: uppercase;
+}
+.lib-row-chev {
+  flex: 0 0 auto;
+  color: var(--faint);
+  font-size: 14px;
+}
+.lib-row-specimen {
+  flex: 0 0 auto;
+  width: 30px;
+  font-size: 18px;
+  line-height: 1;
+  color: var(--text);
+  text-align: center;
+}
+.lib-row-stack {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.lib-row-sub {
+  font-size: 10px;
+  color: var(--faint);
+}
+
+/* inspector drawer field stacks */
+.drawer-hero {
+  height: 56px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  margin-bottom: var(--s3);
+}
+.drawer-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: var(--s3);
+}
+.drawer-field-label {
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.drawer-field .mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: var(--text);
+  text-transform: uppercase;
+}
+.drawer-field .name-chips {
+  padding: 0;
+}
+.evidence-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
 /* per-token name-ideas picker */
 .step-btn.name-ideas {
   width: 26px;

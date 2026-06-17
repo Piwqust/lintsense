@@ -1,7 +1,10 @@
-// The Library screen: edit the proposed system — semantic roles (per mode),
-// color primitives, and Text Styles — with inline rename, repoint, role swap,
-// contrast, and context-aware name ideas. Lifted out of the old monolithic
-// `Refine` library branch; behavior (merge/alias/naming overlays) is unchanged.
+// The Library screen: a compact, searchable-feeling list of the proposed system
+// (semantic roles per mode, color primitives, Text Styles) with a right-anchored
+// inspector drawer for editing one token at a time — rename, repoint/mode, role
+// swap, contrast, source evidence, and context-aware name ideas. Lifted out of
+// the old monolithic `Refine` library branch; merge/alias/naming overlay
+// behavior is unchanged — only the editing surface moved from inline rows into
+// the drawer so dense libraries fit the 360–420px viewport.
 
 import { useEffect, useMemo, useState } from 'react'
 import { contrastRatio } from '../../core/color'
@@ -10,7 +13,7 @@ import { primitiveNameCandidates, semanticRoleCandidates, textNameCandidates } f
 import { groupPrimitives } from '../../core/ramp'
 import { validateSystem } from '../../core/validate'
 import type { DesignSystem, Inventory } from '../../shared/types'
-import { ContrastBadge, Segmented, Select, SparkIcon, Specimen } from '../components'
+import { ContrastBadge, Drawer, Field, Segmented, Select, Specimen } from '../components'
 import type { Translator } from '../i18n'
 import type { WorkspaceRoute } from '../state/workspace'
 import { RouteIntro } from './common'
@@ -18,6 +21,7 @@ import { RouteIntro } from './common'
 const SAMPLE = 'The quick brown fox'
 
 type LibraryTab = 'semantic' | 'colors' | 'type'
+type Selected = { scope: keyof RenameMaps; key: string } | null
 
 export function Library(props: {
   t: Translator
@@ -34,11 +38,10 @@ export function Library(props: {
 }) {
   const { t, system, canonicalSystem, finalSystem, inventory, renames, onRename, onRepoint, onSwap, onOpenRoute, onBack } = props
   const [tab, setTab] = useState<LibraryTab>(system.semanticColors.length ? 'semantic' : 'colors')
-  // Per-token "name ideas" picker: which row's candidate chips are open, keyed
-  // by `${scope}:${canonicalName}`. Context comes from each token's source nodes.
-  const [openNames, setOpenNames] = useState<string | null>(null)
-  const toggleNames = (key: string) => setOpenNames((k) => (k === key ? null : key))
-  useEffect(() => setOpenNames(null), [tab])
+  // The token open in the inspector drawer, keyed by its stable canonical name so
+  // the reference survives a rename made inside the drawer.
+  const [selected, setSelected] = useState<Selected>(null)
+  useEffect(() => setSelected(null), [tab])
   const colorCtxById = useMemo(() => new Map(inventory.colors.map((c) => [c.id, c.contexts ?? []])), [inventory])
   const typeCtxById = useMemo(() => new Map(inventory.type.map((tk) => [tk.id, tk.contexts ?? []])), [inventory])
   const primContexts = (primName: string) => {
@@ -61,11 +64,7 @@ export function Library(props: {
   }, [hasDark])
   // The primitive a role resolves to in the active mode.
   const aliasFor = (s: DesignSystem['semanticColors'][number]) => (activeMode === 'dark' ? (s.darkAlias ?? s.alias) : s.alias)
-  // Swap arming: first ⇄ click selects a source role, second swaps the two colors.
-  const [swapArm, setSwapArm] = useState<string | null>(null)
-  // Clear an armed swap when switching tabs or modes — the role buttons differ.
-  useEffect(() => setSwapArm(null), [tab, activeMode])
-  // Primitive options for the repoint dropdowns (canonical value, renamed label).
+  // Primitive options for the repoint dropdown (canonical value, renamed label).
   const currentPrimitiveNames = useMemo(() => new Set(system.colorPrimitives.map((primitive) => primitive.name)), [system.colorPrimitives])
   const primOptions = useMemo(
     () =>
@@ -79,19 +78,12 @@ export function Library(props: {
   )
   const canonicalName = (scope: keyof RenameMaps, current: string) =>
     Object.entries(renames[scope]).find(([, renamed]) => renamed === current)?.[0] ?? current
-  const tapSwap = (role: string) => {
-    if (swapArm === null) setSwapArm(role)
-    else if (swapArm === role) setSwapArm(null)
-    else {
-      onSwap(activeMode, swapArm, role)
-      setSwapArm(null)
-    }
-  }
   const valueOf = (name: string) => system.colorPrimitives.find((p) => p.name === name)?.value ?? '#000000'
   const primGroups = useMemo(() => groupPrimitives(system.colorPrimitives), [system.colorPrimitives])
   // Validate the FINAL (merged + renamed) names — that's what Apply will write.
   const issues = useMemo(() => validateSystem(finalSystem), [finalSystem])
   const issueFor = (scope: 'primitive' | 'semantic' | 'text', index: number) => issues.some((i) => i.scope === scope && i.index === index)
+  const isTextRole = (name: string) => /^(text|icon)\//.test(name) && !/\/on-|inverse/.test(name)
 
   // Background for contrast checks: the canvas/background semantic in the ACTIVE
   // mode (so Dark roles are checked against the dark canvas), else white/black.
@@ -110,6 +102,14 @@ export function Library(props: {
     })
     return [...map.entries()]
   }, [system.semanticColors])
+
+  const open = (scope: keyof RenameMaps, name: string) => setSelected({ scope, key: canonicalName(scope, name) })
+  const selSem = selected?.scope === 'sem' ? system.semanticColors.find((s) => canonicalName('sem', s.name) === selected.key) : undefined
+  const selPrim =
+    selected?.scope === 'prim' ? system.colorPrimitives.find((p) => canonicalName('prim', p.name) === selected.key) : undefined
+  const selText = selected?.scope === 'text' ? system.textTokens.find((tk) => canonicalName('text', tk.name) === selected.key) : undefined
+  const drawerOpen = !!(selSem || selPrim || selText)
+  const drawerTitle = selSem?.name ?? selPrim?.name ?? selText?.name ?? ''
 
   return (
     <>
@@ -150,54 +150,25 @@ export function Library(props: {
                 <div key={cat}>
                   <div className="role-cat">{cat}</div>
                   {items.map(({ s, i }) => {
-                    // Only check roles that actually sit on the canvas background;
-                    // "on-*" / inverse roles pair with other surfaces, so a check
-                    // against the canvas would be misleading.
-                    const isText = /^(text|icon)\//.test(s.name) && !/\/on-|inverse/.test(s.name)
                     const alias = aliasFor(s)
+                    const isText = isTextRole(s.name)
                     const ratio = contrastRatio(valueOf(alias), bg)
-                    const key = `sem:${s.name}`
                     return (
-                      <div key={i}>
-                        <div className="token-row">
-                          <span className="dot" style={{ background: valueOf(alias) }} />
-                          <input
-                            className={`name-input${issueFor('semantic', i) ? ' bad' : ''}`}
-                            value={s.name}
-                            aria-label={t('semantic')}
-                            onChange={(e) => onRename('sem', canonicalName('sem', s.name), e.target.value)}
-                          />
-                          {isText && <ContrastBadge ratio={ratio} title={t('contrastTitle', { ratio: ratio.toFixed(2) })} />}
-                          <Select
-                            options={primOptions}
-                            value={canonicalName('prim', alias)}
-                            onChange={(v) => onRepoint(activeMode, canonicalName('sem', s.name), v)}
-                          />
-                          <NameIdeasButton open={openNames === key} onClick={() => toggleNames(key)} />
-                          <button
-                            type="button"
-                            className="step-btn"
-                            aria-pressed={swapArm === canonicalName('sem', s.name)}
-                            aria-label={swapArm === canonicalName('sem', s.name) ? t('swapArmed', { name: s.name }) : t('swapRole')}
-                            title={t('swapRole')}
-                            style={
-                              swapArm === canonicalName('sem', s.name)
-                                ? { outline: '1px solid var(--accent)', color: 'var(--accent)' }
-                                : undefined
-                            }
-                            onClick={() => tapSwap(canonicalName('sem', s.name))}
-                          >
-                            ⇄
-                          </button>
-                        </div>
-                        {openNames === key && (
-                          <NameChips
-                            candidates={semanticRoleCandidates(s.name, primContexts(s.alias))}
-                            current={s.name}
-                            onPick={(n) => onRename('sem', canonicalName('sem', s.name), n)}
-                          />
-                        )}
-                      </div>
+                      <button
+                        key={i}
+                        type="button"
+                        className="lib-row"
+                        aria-label={t('libEdit', { name: s.name })}
+                        onClick={() => open('sem', s.name)}
+                      >
+                        <span className="dot" style={{ background: valueOf(alias) }} />
+                        <span className={`lib-row-name${issueFor('semantic', i) ? ' bad' : ''}`}>{s.name}</span>
+                        {isText && <ContrastBadge ratio={ratio} title={t('contrastTitle', { ratio: ratio.toFixed(2) })} />}
+                        <span className="lib-row-meta">{canonicalName('prim', alias)}</span>
+                        <span className="lib-row-chev" aria-hidden="true">
+                          ›
+                        </span>
+                      </button>
                     )
                   })}
                 </div>
@@ -216,33 +187,24 @@ export function Library(props: {
                   <span className="ramp-fam">{g.family}</span>
                   <span className="ramp-count">{g.items.length}</span>
                 </div>
-                {g.items.map((p) => {
-                  const key = `prim:${p.name}`
-                  return (
-                    <div key={p.name}>
-                      <div className="token-row">
-                        <span className="dot" style={{ background: p.value }} />
-                        <input
-                          className={`name-input${issueFor('primitive', system.colorPrimitives.indexOf(p)) ? ' bad' : ''}`}
-                          value={p.name}
-                          aria-label={t('primitives')}
-                          onChange={(e) => onRename('prim', canonicalName('prim', p.name), e.target.value)}
-                        />
-                        <span className="hint" style={{ margin: 0 }}>
-                          {p.value}
-                        </span>
-                        <NameIdeasButton open={openNames === key} onClick={() => toggleNames(key)} />
-                      </div>
-                      {openNames === key && (
-                        <NameChips
-                          candidates={primitiveNameCandidates(p.name, p.value)}
-                          current={p.name}
-                          onPick={(n) => onRename('prim', canonicalName('prim', p.name), n)}
-                        />
-                      )}
-                    </div>
-                  )
-                })}
+                {g.items.map((p) => (
+                  <button
+                    key={p.name}
+                    type="button"
+                    className="lib-row"
+                    aria-label={t('libEdit', { name: p.name })}
+                    onClick={() => open('prim', p.name)}
+                  >
+                    <span className="dot" style={{ background: p.value }} />
+                    <span className={`lib-row-name${issueFor('primitive', system.colorPrimitives.indexOf(p)) ? ' bad' : ''}`}>
+                      {p.name}
+                    </span>
+                    <span className="lib-row-meta mono">{p.value}</span>
+                    <span className="lib-row-chev" aria-hidden="true">
+                      ›
+                    </span>
+                  </button>
+                ))}
               </div>
             ))}
           </>
@@ -257,40 +219,151 @@ export function Library(props: {
                 </span>
               ))}
             </div>
-            {system.textTokens.map((tkn, i) => {
-              const key = `text:${tkn.name}`
-              return (
-                <div key={i} style={{ borderBottom: '1px solid var(--border)', paddingBottom: 4 }}>
-                  <Specimen
-                    sample={SAMPLE}
-                    fontFamily={tkn.fontFamily}
-                    fontStyle={tkn.fontStyle}
-                    fontSize={tkn.fontSize}
-                    meta={<span>{Math.round(tkn.fontSize)}px</span>}
-                  />
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingBottom: 6 }}>
-                    <input
-                      className={`name-input${issueFor('text', i) ? ' bad' : ''}`}
-                      value={tkn.name}
-                      aria-label={t('type')}
-                      onChange={(e) => onRename('text', canonicalName('text', tkn.name), e.target.value)}
-                    />
-                    <span className="badge">{tkn.fontStyle}</span>
-                    <NameIdeasButton open={openNames === key} onClick={() => toggleNames(key)} />
-                  </div>
-                  {openNames === key && (
-                    <NameChips
-                      candidates={textNameCandidates(tkn.name, textContexts(tkn.fromIds ?? []))}
-                      current={tkn.name}
-                      onPick={(n) => onRename('text', canonicalName('text', tkn.name), n)}
-                    />
-                  )}
-                </div>
-              )
-            })}
+            {system.textTokens.map((tkn, i) => (
+              <button
+                key={i}
+                type="button"
+                className="lib-row text"
+                aria-label={t('libEdit', { name: tkn.name })}
+                onClick={() => open('text', tkn.name)}
+              >
+                <span className="lib-row-specimen" style={{ fontFamily: tkn.fontFamily }}>
+                  Ag
+                </span>
+                <span className="lib-row-stack">
+                  <span className={`lib-row-name${issueFor('text', i) ? ' bad' : ''}`}>{tkn.name}</span>
+                  <span className="lib-row-sub">
+                    {Math.round(tkn.fontSize)}px · {tkn.fontStyle}
+                  </span>
+                </span>
+                <span className="lib-row-chev" aria-hidden="true">
+                  ›
+                </span>
+              </button>
+            ))}
           </>
         )}
       </div>
+
+      <Drawer open={drawerOpen} title={drawerTitle} onClose={() => setSelected(null)}>
+        {selSem &&
+          (() => {
+            const alias = aliasFor(selSem)
+            const contexts = primContexts(selSem.alias)
+            return (
+              <>
+                <div className="drawer-hero" style={{ background: valueOf(alias) }} />
+                <DrawerField label={t('libName')}>
+                  <Field
+                    value={selSem.name}
+                    ariaLabel={t('libName')}
+                    onChange={(v) => onRename('sem', canonicalName('sem', selSem.name), v)}
+                  />
+                </DrawerField>
+                {hasDark && <p className="hint">{t('libModeOf', { mode: activeMode === 'dark' ? t('modeDark') : t('modeLight') })}</p>}
+                <DrawerField label={t('libResolvesTo')}>
+                  <Select
+                    options={primOptions}
+                    value={canonicalName('prim', alias)}
+                    onChange={(v) => onRepoint(activeMode, canonicalName('sem', selSem.name), v)}
+                  />
+                </DrawerField>
+                <DrawerField label={t('swapRole')}>
+                  <Select
+                    options={[
+                      { value: '', label: t('libSwapWith') },
+                      ...system.semanticColors
+                        .filter((o) => o.name !== selSem.name)
+                        .map((o) => ({ value: canonicalName('sem', o.name), label: o.name })),
+                    ]}
+                    value=""
+                    onChange={(v) => {
+                      if (v) onSwap(activeMode, canonicalName('sem', selSem.name), v)
+                    }}
+                  />
+                </DrawerField>
+                {isTextRole(selSem.name) && (
+                  <DrawerField label={t('libContrast')}>
+                    <ContrastBadge
+                      ratio={contrastRatio(valueOf(alias), bg)}
+                      title={t('contrastTitle', { ratio: contrastRatio(valueOf(alias), bg).toFixed(2) })}
+                    />
+                  </DrawerField>
+                )}
+                <Evidence t={t} contexts={contexts} />
+                <NameIdeas
+                  t={t}
+                  candidates={semanticRoleCandidates(selSem.name, contexts)}
+                  current={selSem.name}
+                  onPick={(n) => onRename('sem', canonicalName('sem', selSem.name), n)}
+                />
+              </>
+            )
+          })()}
+
+        {selPrim &&
+          (() => {
+            const contexts = primContexts(selPrim.name)
+            return (
+              <>
+                <div className="drawer-hero" style={{ background: selPrim.value }} />
+                <DrawerField label={t('libName')}>
+                  <Field
+                    value={selPrim.name}
+                    ariaLabel={t('libName')}
+                    onChange={(v) => onRename('prim', canonicalName('prim', selPrim.name), v)}
+                  />
+                </DrawerField>
+                <DrawerField label={t('libValue')}>
+                  <span className="mono">{selPrim.value}</span>
+                </DrawerField>
+                <Evidence t={t} contexts={contexts} />
+                <NameIdeas
+                  t={t}
+                  candidates={primitiveNameCandidates(selPrim.name, selPrim.value)}
+                  current={selPrim.name}
+                  onPick={(n) => onRename('prim', canonicalName('prim', selPrim.name), n)}
+                />
+              </>
+            )
+          })()}
+
+        {selText &&
+          (() => {
+            const contexts = textContexts(selText.fromIds ?? [])
+            return (
+              <>
+                <Specimen
+                  sample={SAMPLE}
+                  fontFamily={selText.fontFamily}
+                  fontStyle={selText.fontStyle}
+                  fontSize={selText.fontSize}
+                  meta={<span>{Math.round(selText.fontSize)}px</span>}
+                />
+                <DrawerField label={t('libName')}>
+                  <Field
+                    value={selText.name}
+                    ariaLabel={t('libName')}
+                    onChange={(v) => onRename('text', canonicalName('text', selText.name), v)}
+                  />
+                </DrawerField>
+                <DrawerField label={t('libFont')}>
+                  <span>
+                    {selText.fontFamily} · {selText.fontStyle} · {Math.round(selText.fontSize)}px
+                  </span>
+                </DrawerField>
+                <Evidence t={t} contexts={contexts} />
+                <NameIdeas
+                  t={t}
+                  candidates={textNameCandidates(selText.name, contexts)}
+                  current={selText.name}
+                  onPick={(n) => onRename('text', canonicalName('text', selText.name), n)}
+                />
+              </>
+            )
+          })()}
+      </Drawer>
+
       <div className="footer">
         <button className="btn-ghost" onClick={onBack} aria-label={t('back')}>
           ←
@@ -303,33 +376,60 @@ export function Library(props: {
   )
 }
 
-/** Inline chip row of context-aware alternative names for a token; the active
- *  name is highlighted, clicking another writes it through the rename overlay. */
-function NameChips({ candidates, current, onPick }: { candidates: string[]; current: string; onPick: (n: string) => void }) {
-  if (candidates.length <= 1) return null
+function DrawerField({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="name-chips">
-      {candidates.map((c) => (
-        <button key={c} type="button" className={`name-chip${c === current ? ' on' : ''}`} onClick={() => onPick(c)}>
-          {c}
-        </button>
-      ))}
+    <div className="drawer-field">
+      <span className="drawer-field-label">{label}</span>
+      {children}
     </div>
   )
 }
 
-/** A small ✦ toggle that opens a row's name-ideas chips. */
-function NameIdeasButton({ open, onClick }: { open: boolean; onClick: () => void }) {
+function Evidence({ t, contexts }: { t: Translator; contexts: string[] }) {
   return (
-    <button
-      type="button"
-      className="step-btn name-ideas"
-      aria-label="Name ideas"
-      aria-pressed={open}
-      style={open ? { outline: '1px solid var(--accent)', color: 'var(--accent)' } : undefined}
-      onClick={onClick}
-    >
-      <SparkIcon size={12} />
-    </button>
+    <div className="drawer-field">
+      <span className="drawer-field-label">{t('libUsedIn')}</span>
+      {contexts.length === 0 ? (
+        <span className="hint" style={{ margin: 0 }}>
+          {t('libNoSources')}
+        </span>
+      ) : (
+        <div className="evidence-tags">
+          {contexts.slice(0, 12).map((c) => (
+            <span key={c} className="chip">
+              {c}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Context-aware alternative names; the active name is highlighted, clicking
+ *  another writes it through the rename overlay. */
+function NameIdeas({
+  t,
+  candidates,
+  current,
+  onPick,
+}: {
+  t: Translator
+  candidates: string[]
+  current: string
+  onPick: (n: string) => void
+}) {
+  if (candidates.length <= 1) return null
+  return (
+    <div className="drawer-field">
+      <span className="drawer-field-label">{t('libNameIdeas')}</span>
+      <div className="name-chips">
+        {candidates.map((c) => (
+          <button key={c} type="button" className={`name-chip${c === current ? ' on' : ''}`} onClick={() => onPick(c)}>
+            {c}
+          </button>
+        ))}
+      </div>
+    </div>
   )
 }
