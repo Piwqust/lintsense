@@ -33,6 +33,7 @@ const dict = {
   // draft state
   stateNone: { en: 'No system yet', ru: 'Системы пока нет' },
   stateDraft: { en: 'Draft — not applied', ru: 'Черновик — не применён' },
+  stateApplied: { en: 'Applied — monitoring', ru: 'Применено — мониторинг' },
 
   // empty state
   emptyTitle: { en: 'Build a design system', ru: 'Соберите дизайн-систему' },
@@ -104,6 +105,38 @@ const dict = {
   impactCheck: { en: 'Check impact', ru: 'Оценить влияние' },
   impactLoading: { en: 'Checking…', ru: 'Оценка…' },
   impactSummary: { en: '{colors} paints · {text} text', ru: '{colors} заливок · {text} текста' },
+
+  // preview + apply (M5)
+  previewAndApply: { en: 'Preview & apply', ru: 'Просмотр и применение' },
+  previewTitle: { en: 'Preview & apply', ru: 'Просмотр и применение' },
+  previewImpact: { en: 'Document impact', ru: 'Влияние на документ' },
+  previewLoading: { en: 'Estimating impact…', ru: 'Оценка влияния…' },
+  previewColors: { en: 'Paints to rebind', ru: 'Заливок для перепривязки' },
+  previewText: { en: 'Text to restyle', ru: 'Текста для перестилизации' },
+  previewStyles: { en: 'Styles to bind', ru: 'Стилей для привязки' },
+  previewEmpty: { en: 'No document changes estimated.', ru: 'Изменений в документе не ожидается.' },
+  apply: { en: 'Apply', ru: 'Применить' },
+  applying: { en: 'Applying…', ru: 'Применение…' },
+  applied: { en: 'Applied ✓', ru: 'Применено ✓' },
+  applyBlocked: { en: '{n} naming issue(s) must be fixed before Apply.', ru: 'Перед применением нужно исправить проблемы с именами: {n}.' },
+  applyTokens: { en: 'Writing tokens {done}/{total}', ru: 'Запись токенов {done}/{total}' },
+  applyRebind: { en: 'Rebinding layers {done}/{total}', ru: 'Перепривязка слоёв {done}/{total}' },
+  applyResult: { en: 'Applied', ru: 'Применено' },
+  resultVariables: { en: 'Variables written', ru: 'Записано переменных' },
+  resultTextStyles: { en: 'Text styles written', ru: 'Записано текстовых стилей' },
+  resultModes: { en: 'Modes', ru: 'Режимов' },
+  resultBoundColors: { en: 'Paints bound', ru: 'Привязано заливок' },
+  resultBoundText: { en: 'Text bound', ru: 'Привязано текста' },
+  resultDeprecated: { en: 'Deprecated', ru: 'Помечено устаревшими' },
+  verifySummary: {
+    en: 'Verify: {collections} collections, {variables} variables, {mismatches} mismatches.',
+    ru: 'Проверка: коллекций {collections}, переменных {variables}, несоответствий {mismatches}.',
+  },
+  verifyMismatch: { en: 'value mismatch', ru: 'несоответствие значений' },
+  sealedHint: {
+    en: 'This draft is applied. Edit the system to apply again.',
+    ru: 'Этот черновик применён. Измените систему, чтобы применить снова.',
+  },
 } as const
 
 export type StringKey = keyof typeof dict

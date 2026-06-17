@@ -18,7 +18,17 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { PluginToUI } from '../shared/messages'
-import type { Deviation, DesignSystem, Inventory, PluginSettings, ScanScope } from '../shared/types'
+import type {
+  ApplyProgress,
+  ApplyResult,
+  Deviation,
+  DesignSystem,
+  Inventory,
+  PluginSettings,
+  PreviewResult,
+  ScanScope,
+  VerifySnapshot,
+} from '../shared/types'
 import type { ModeKey } from '../core/overlay'
 import { post } from './lib/messaging'
 import { makeT, type Locale } from './lib/i18n'
@@ -29,6 +39,7 @@ import { auditHealth } from '../core/audit'
 import { buildDeviationInbox, dismissDeviation, resolveDeviation, restoreDeviation } from '../core/deviations'
 import { buildReconciliationReport } from '../core/library'
 import { evaluateTokenPolicy } from '../core/policy'
+import { validateSystem } from '../core/validate'
 import {
   composeSystem,
   emptyOverlays,
@@ -46,6 +57,7 @@ import { GearIcon, ScanIcon } from './icons'
 import { SystemCanvas } from './surfaces/SystemCanvas'
 import { AttentionPanel, type MergeImpactState } from './surfaces/AttentionPanel'
 import { Inspector, type InspectTarget } from './surfaces/Inspector'
+import { PreviewApply } from './surfaces/PreviewApply'
 
 export function App() {
   const [settings, setSettings] = useState<PluginSettings>(DEFAULTS)
@@ -66,10 +78,23 @@ export function App() {
   const [inspectMode, setInspectMode] = useState<ModeKey>('light')
   const [impacts, setImpacts] = useState<Record<string, MergeImpactState>>({})
 
+  // Preview + apply state. A draft fingerprint is sealed once applied.
+  const [showApply, setShowApply] = useState(false)
+  const [preview, setPreview] = useState<PreviewResult | null>(null)
+  const [previewing, setPreviewing] = useState(false)
+  const [applying, setApplying] = useState(false)
+  const [applyProgress, setApplyProgress] = useState<ApplyProgress | null>(null)
+  const [result, setResult] = useState<ApplyResult | null>(null)
+  const [verify, setVerify] = useState<VerifySnapshot | null>(null)
+  const [appliedFingerprints, setAppliedFingerprints] = useState<Set<string>>(() => new Set())
+
   const loadedRef = useRef(false)
   const scanGenerationRef = useRef(0)
   const impactNonceRef = useRef(0)
   const impactReqRef = useRef<Record<string, number>>({})
+  const previewNonceRef = useRef(0)
+  const applyRequestRef = useRef(0)
+  const activeApplyRef = useRef<{ requestId: number; draftFingerprint: string } | null>(null)
   const t = useMemo(() => makeT(settings.locale), [settings.locale])
 
   function set<K extends keyof PluginSettings>(key: K, value: PluginSettings[K]) {
@@ -110,9 +135,38 @@ export function App() {
       } else if (msg.type === 'merge-impact-result') {
         if (impactReqRef.current[msg.suggestionId] !== msg.nonce) return
         setImpacts((current) => ({ ...current, [msg.suggestionId]: { pending: false, result: msg.result } }))
+      } else if (msg.type === 'preview-result') {
+        if (msg.nonce === undefined || msg.nonce === previewNonceRef.current) {
+          setPreview(msg.result)
+          setPreviewing(false)
+        }
+      } else if (msg.type === 'apply-progress') {
+        const active = activeApplyRef.current
+        if (active && msg.requestId !== undefined && msg.requestId !== active.requestId) return
+        setApplyProgress(msg.progress)
+      } else if (msg.type === 'apply-result') {
+        const active = activeApplyRef.current
+        if (
+          active &&
+          ((msg.requestId !== undefined && msg.requestId !== active.requestId) ||
+            (msg.draftFingerprint !== undefined && msg.draftFingerprint !== active.draftFingerprint))
+        ) {
+          return
+        }
+        const fp = msg.draftFingerprint ?? active?.draftFingerprint
+        setApplying(false)
+        setApplyProgress(null)
+        setResult(msg.result)
+        setVerify(msg.verify ?? null)
+        if (fp) setAppliedFingerprints((prev) => new Set(prev).add(fp))
+        activeApplyRef.current = null
       } else if (msg.type === 'error') {
         setBusy(false)
         setScanProgress(null)
+        setApplying(false)
+        setApplyProgress(null)
+        setPreviewing(false)
+        activeApplyRef.current = null
         setError(msg.message)
       }
     }
@@ -176,11 +230,19 @@ export function App() {
   const display = composed?.display ?? null
   const final = composed?.final ?? null
 
-  // A change to the curated state invalidates any cached document-impact.
+  // A change to the curated state invalidates any cached document-impact and the
+  // stale preview / apply result for the previous draft.
   useEffect(() => {
     setImpacts({})
     impactReqRef.current = {}
+    setPreview(null)
+    setResult(null)
+    setVerify(null)
   }, [composed?.fingerprint])
+
+  const draftFingerprint = composed?.fingerprint ?? null
+  const validationIssues = useMemo(() => (final ? validateSystem(final) : []), [final])
+  const sealed = draftFingerprint !== null && appliedFingerprints.has(draftFingerprint)
 
   // Read-only review surfaces, all derived from the curated final system.
   const inv = inventory ?? undefined
@@ -204,6 +266,10 @@ export function App() {
     setScanProgress(null)
     setBaseSystem(null)
     setInspect(null)
+    setShowApply(false)
+    setResult(null)
+    setVerify(null)
+    setPreview(null)
     scanGenerationRef.current += 1
     post({ type: 'scan', scope, generation: scanGenerationRef.current })
   }
@@ -254,6 +320,55 @@ export function App() {
     })
   }
 
+  // Open the preview-before-apply drawer and request a fresh read-only preview.
+  function openApply() {
+    setShowApply(true)
+    if (!final) return
+    setPreview(null)
+    setPreviewing(true)
+    const nonce = ++previewNonceRef.current
+    post({
+      type: 'preview',
+      system: final,
+      nonce,
+      options: {
+        hidePrimitives: settings.hidePrimitives,
+        rebindLayers: settings.rebindLayers,
+        mergeDeltaE: settings.mergeDeltaE,
+        rebindAllPages: inventory?.meta.scope === 'file',
+        createStyles: settings.createStyles,
+      },
+    })
+  }
+
+  // Apply writes Variables/Text Styles. Guarded by requestId + draftFingerprint
+  // so a stale result for a superseded draft is rejected; blocked while naming
+  // issues exist, already applying, or the draft is sealed.
+  function onApply() {
+    if (!final || !draftFingerprint) return
+    if (validationIssues.length > 0 || applying || sealed) return
+    const requestId = ++applyRequestRef.current
+    activeApplyRef.current = { requestId, draftFingerprint }
+    setApplying(true)
+    setApplyProgress(null)
+    setResult(null)
+    setVerify(null)
+    post({
+      type: 'apply',
+      system: final,
+      requestId,
+      draftFingerprint,
+      options: {
+        hidePrimitives: settings.hidePrimitives,
+        rebindLayers: settings.rebindLayers,
+        mergeDeltaE: settings.mergeDeltaE,
+        rebindAllPages: inventory?.meta.scope === 'file',
+        createStyles: settings.createStyles,
+        devMode: settings.devMode,
+      },
+    })
+  }
+
   const scopeOptions: Array<{ value: ScanScope; label: string }> = [
     { value: 'page', label: t('scopePage') },
     { value: 'selection', label: t('scopeSelection') },
@@ -285,8 +400,8 @@ export function App() {
       </div>
 
       <div className="commandbar statebar">
-        <span className={`statedot ${inventory ? 'statedot--draft' : ''}`} />
-        <span>{inventory ? t('stateDraft') : t('stateNone')}</span>
+        <span className={`statedot ${sealed ? 'statedot--applied' : inventory ? 'statedot--draft' : ''}`} />
+        <span>{sealed ? t('stateApplied') : inventory ? t('stateDraft') : t('stateNone')}</span>
         {display ? (
           <>
             <span className="grow" />
@@ -300,6 +415,9 @@ export function App() {
             <span className="text-sm subtle">
               {t('issuesCount', { n: issueCount })} · {t('suggestionsCount', { n: merges.length })}
             </span>
+            <Button variant="primary" onClick={openApply} disabled={applying}>
+              {sealed ? t('applied') : t('previewAndApply')}
+            </Button>
           </>
         ) : null}
       </div>
@@ -373,6 +491,23 @@ export function App() {
           onSwap={onSwap}
           onClose={() => setInspect(null)}
           t={t}
+        />
+      ) : null}
+
+      {showApply ? (
+        <PreviewApply
+          t={t}
+          preview={preview}
+          previewing={previewing}
+          issues={validationIssues}
+          applying={applying}
+          progress={applyProgress}
+          result={result}
+          verify={verify}
+          sealed={sealed}
+          devMode={settings.devMode}
+          onApply={onApply}
+          onClose={() => setShowApply(false)}
         />
       ) : null}
 
