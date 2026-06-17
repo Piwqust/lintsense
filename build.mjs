@@ -7,13 +7,11 @@ const watch = process.argv.includes('--watch')
 const minify = !watch
 const sourcemap = watch ? 'inline' : false
 
-// Parallel UI build: `--next` (or LINTSENSE_UI=next) selects the in-progress 2.5
-// interface (src/ui.next.tsx + src/ui2/styles.css) instead of the current UI.
-// The default keeps shipping the existing UI until the 2.5 cut-over. Build-time
-// selection (not runtime) keeps the single inlined dist/ui.html lean.
-const next = process.argv.includes('--next') || process.env.LINTSENSE_UI === 'next'
-const uiEntry = next ? 'src/ui.next.tsx' : 'src/ui.tsx'
-const uiStyles = next ? 'src/ui2/styles.css' : 'src/ui/styles.css'
+// The 2.5 interface: a single inlined UI (src/ui.tsx → src/ui2/**) with its
+// styles in src/ui2/styles.css. (The parallel `--next` flag and the retired
+// src/ui/** tree were removed at the 2.5 cut-over.)
+const uiEntry = 'src/ui.tsx'
+const uiStyles = 'src/ui2/styles.css'
 
 // Figma's UI is a sandboxed iframe with no server to load external scripts from,
 // so the bundled UI JS must be inlined into a single HTML file.
@@ -61,15 +59,14 @@ const uiCtx = await esbuild.context({
   logLevel: 'info',
 })
 
-const uiLabel = next ? 'next (2.5)' : 'current'
 if (watch) {
   await codeCtx.watch()
   await uiCtx.watch()
-  console.log(`LintSense: watching for changes... (UI: ${uiLabel})`)
+  console.log('LintSense: watching for changes...')
 } else {
   await codeCtx.rebuild()
   await uiCtx.rebuild()
   await codeCtx.dispose()
   await uiCtx.dispose()
-  console.log(`LintSense: build complete (UI: ${uiLabel})`)
+  console.log('LintSense: build complete')
 }

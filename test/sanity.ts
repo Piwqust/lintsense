@@ -22,7 +22,7 @@ import {
 } from '../src/core/ai'
 import { buildAiReviewPlan, buildAiReviewPrompt, cacheAiReviewDecisions, parseAiReviewResponse } from '../src/core/aiReview'
 import { buildContinuousManagerReport, buildSnapshotInventoryState } from '../src/core/continuous'
-import { fetchJsonWithTimeout, generateSystem, keyFor, modelFor, requestFor } from '../src/ui/aiClient'
+import { fetchJsonWithTimeout, generateSystem, keyFor, modelFor, requestFor } from '../src/ui2/lib/aiClient'
 import { contrastRatio, deltaE2000, hexAlpha, hexToOklch, hexToRgba, nearestColorIndex } from '../src/core/color'
 import { buildDeviationInbox, dismissDeviation, resolveDeviation, restoreDeviation } from '../src/core/deviations'
 import { clusterAll, clusterColorFamilies, clusterTypeByWeight } from '../src/core/cluster'
@@ -67,8 +67,6 @@ import {
   SNAPSHOT_STORAGE_KEY,
   type SnapshotStorage,
 } from '../src/core/snapshot'
-import { makeT } from '../src/ui/i18n'
-import { runUiModelChecks } from './ui-model'
 import { runUi2CurationChecks } from './ui2-curation'
 import { estimateDocumentBindingImpact } from '../src/sandbox/apply'
 import type { PluginToUI, UIToPlugin } from '../src/shared/messages'
@@ -92,7 +90,6 @@ function approx(a: number, b: number, eps = 0.01) {
   return Math.abs(a - b) <= eps
 }
 
-runUiModelChecks(check)
 runUi2CurationChecks(check)
 
 // --- color math ---
@@ -2833,10 +2830,6 @@ const inv: Inventory = {
   )
   check('health metrics have no composite score', !Object.keys(partialHealth.metrics).some((key) => /score|grade|overall/i.test(key)))
   check('health finding groups use deterministic error/warn/info order', HEALTH_FINDING_LEVELS.join(',') === 'error,warn,info')
-  check(
-    'health unavailable copy includes the denominator and a deliberate label',
-    makeT('en')('healthRatioUnavailable', { covered: 0, total: 0 }) === '0/0 · Not available',
-  )
   check(
     'auditSystem compatibility wrapper preserves the report findings',
     JSON.stringify(auditSystem(healthSystem, healthInventory)) === JSON.stringify(partialHealth.findings),

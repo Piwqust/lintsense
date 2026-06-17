@@ -57,7 +57,7 @@ Preferred stack:
 Interfaces:
 
 - Figma sandbox entrypoint in `src/code.ts`.
-- React UI iframe in `src/ui.tsx` and `src/ui/`.
+- React UI iframe: `src/ui.tsx` bootstraps the 2.5 "System Studio" interface in `src/ui2/` (the retired "Spectrum" `src/ui/` tree was removed at the 2.5 cut-over).
 - Loopback relay in `relay/index.js`.
 
 Data model or storage:
