@@ -7,6 +7,14 @@ const watch = process.argv.includes('--watch')
 const minify = !watch
 const sourcemap = watch ? 'inline' : false
 
+// Parallel UI build: `--next` (or LINTSENSE_UI=next) selects the in-progress 2.5
+// interface (src/ui.next.tsx + src/ui2/styles.css) instead of the current UI.
+// The default keeps shipping the existing UI until the 2.5 cut-over. Build-time
+// selection (not runtime) keeps the single inlined dist/ui.html lean.
+const next = process.argv.includes('--next') || process.env.LINTSENSE_UI === 'next'
+const uiEntry = next ? 'src/ui.next.tsx' : 'src/ui.tsx'
+const uiStyles = next ? 'src/ui2/styles.css' : 'src/ui/styles.css'
+
 // Figma's UI is a sandboxed iframe with no server to load external scripts from,
 // so the bundled UI JS must be inlined into a single HTML file.
 const htmlInlinePlugin = {
@@ -15,7 +23,7 @@ const htmlInlinePlugin = {
     build.onEnd(async (result) => {
       if (result.errors.length) return
       const js = result.outputFiles?.find((f) => f.path.endsWith('.js'))?.text ?? ''
-      const css = await readFile('src/ui/styles.css', 'utf8')
+      const css = await readFile(uiStyles, 'utf8')
       const template = await readFile('src/ui.html', 'utf8')
       await mkdir('dist', { recursive: true })
       // Function-form replacements so `$`-sequences in CSS/JS aren't treated as
@@ -39,7 +47,7 @@ const codeCtx = await esbuild.context({
 })
 
 const uiCtx = await esbuild.context({
-  entryPoints: ['src/ui.tsx'],
+  entryPoints: [uiEntry],
   bundle: true,
   write: false, // keep output in memory so the inline plugin can read it
   outfile: 'dist/ui.js',
@@ -53,14 +61,15 @@ const uiCtx = await esbuild.context({
   logLevel: 'info',
 })
 
+const uiLabel = next ? 'next (2.5)' : 'current'
 if (watch) {
   await codeCtx.watch()
   await uiCtx.watch()
-  console.log('LintSense: watching for changes...')
+  console.log(`LintSense: watching for changes... (UI: ${uiLabel})`)
 } else {
   await codeCtx.rebuild()
   await uiCtx.rebuild()
   await codeCtx.dispose()
   await uiCtx.dispose()
-  console.log('LintSense: build complete')
+  console.log(`LintSense: build complete (UI: ${uiLabel})`)
 }

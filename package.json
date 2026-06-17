@@ -19,7 +19,9 @@
   },
   "scripts": {
     "build": "node build.mjs",
+    "build:next": "node build.mjs --next",
     "watch": "node build.mjs --watch",
+    "watch:next": "node build.mjs --watch --next",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "format": "prettier --write \"src/**/*.{ts,tsx}\" \"test/**/*.ts\"",
