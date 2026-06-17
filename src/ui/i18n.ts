@@ -39,6 +39,12 @@ const dict = {
   workspaceApplied: { en: 'Applied {n}', ru: 'Применено {n}' },
   workspaceStaged: { en: 'Staged draft', ru: 'Черновик готов' },
   openChanges: { en: 'Review changes', ru: 'Проверить изменения' },
+  paletteTitle: { en: 'Palette', ru: 'Палитра' },
+  paletteSummary: { en: '{colors} colors · {styles} text styles', ru: '{colors} цветов · {styles} стилей' },
+  overviewGenerateHint: {
+    en: 'Optional: let AI propose semantic names and roles for the consolidated system.',
+    ru: 'Опционально: ИИ предложит семантические имена и роли для собранной системы.',
+  },
 
   // step rail
   stepScan: { en: 'Scan', ru: 'Скан' },

@@ -24,17 +24,15 @@ import {
 } from './core/aiReview'
 import { clusterAll } from './core/cluster'
 import { contrastRatio } from './core/color'
-import { buildContinuousManagerReport } from './core/continuous'
 import { buildDeviationInbox, dismissDeviation, resolveDeviation } from './core/deviations'
 import { estimateResult } from './core/estimate'
 import { toDTCG } from './core/export'
 import { buildHeuristicSystem, restoreDistinctInventoryValues, suggestKeyColors, withLocalMergeSuggestions } from './core/heuristic'
-import { applyMerge, fingerprintSystem, replayMergeSuggestions } from './core/merge'
+import { fingerprintSystem, replayMergeSuggestions } from './core/merge'
 import { deriveDarkMode } from './core/modes'
 import { primitiveNameCandidates, semanticRoleCandidates, textNameCandidates } from './core/naming'
 import { auditHealth, HEALTH_FINDING_LEVELS } from './core/audit'
-import { buildReconciliationReport } from './core/library'
-import { addPolicyException, DEFAULT_TOKEN_POLICY, evaluateTokenPolicy, removePolicyException } from './core/policy'
+import { addPolicyException, DEFAULT_TOKEN_POLICY, evaluateTokenPolicy } from './core/policy'
 import { diffSnapshots } from './core/snapshot'
 import { normalizeSystem } from './core/normalize'
 import { annotatePages } from './core/pages'
@@ -48,7 +46,6 @@ import type { PluginToUI, UIToPlugin } from './shared/messages'
 import type {
   ApplyResult,
   ApplyProgress,
-  ContinuousManagerReport,
   DesignSystem,
   Deviation,
   DeviationAction,
@@ -61,15 +58,11 @@ import type {
   LegacyTypographyCleanupResult,
   MergeDocumentImpact,
   MergeGroup,
-  MergeDryRun,
   MergeSuggestion,
   NamingConsistencyMetric,
   PluginSettings,
-  PolicyFinding,
-  PolicyReport,
   Provider,
   PreviewResult,
-  ReconciliationReport,
   ScanScope,
   SnapshotHistory,
   SnapshotDomain,
@@ -108,6 +101,8 @@ import {
   type WorkspaceRoute,
   type WorkspaceState,
 } from './ui/state/workspace'
+import { Start } from './ui/screens/Start'
+import { Overview } from './ui/screens/Overview'
 
 function post(message: UIToPlugin): void {
   parent.postMessage({ pluginMessage: message }, '*')
@@ -194,6 +189,7 @@ function redactSettings(settings: PluginSettings): PluginSettings {
 
 function App() {
   const [showSettings, setShowSettings] = useState(false)
+  const [showGenerate, setShowGenerate] = useState(false)
   const [workspace, dispatchWorkspace] = useReducer(reduceWorkspace, undefined, () => createWorkspaceState())
   const workspaceRef = useRef<WorkspaceState>(workspace)
   const scanGenerationRef = useRef(0)
@@ -206,7 +202,6 @@ function App() {
   const t = useMemo(() => makeT(settings.locale), [settings.locale])
   const loadedRef = useRef(false)
   void Review
-  void Generate
 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -255,6 +250,9 @@ function App() {
   function set<K extends keyof PluginSettings>(key: K, value: PluginSettings[K]) {
     setSettings((s) => ({ ...s, [key]: value }))
   }
+  // Session-only provider credentials (never persisted). The Generate overlay edits
+  // these per provider; they live in memory and are dropped on reload.
+  const setCredential = (provider: LiveProvider, value: string) => setCredentials((current) => ({ ...current, [provider]: value }))
 
   useEffect(() => {
     workspaceRef.current = workspace
@@ -763,10 +761,10 @@ function App() {
           <span className="mark">
             <SparkIcon size={13} />
           </span>
-          {showSettings ? t('settings') : 'LintSense'}
+          {showSettings ? t('settings') : showGenerate ? t('generate') : 'LintSense'}
         </div>
         <div style={{ display: 'flex', gap: 4 }}>
-          {!showSettings && managerReady && (
+          {!showSettings && !showGenerate && managerReady && (
             <button className="gear" title={t('rescan')} aria-label={t('rescan')} onClick={reset}>
               <RestartIcon />
             </button>
@@ -800,6 +798,22 @@ function App() {
             setCredentials({})
           }}
         />
+      ) : showGenerate && inventory ? (
+        <Generate
+          t={t}
+          inventory={inventory}
+          groups={groups}
+          settings={settings}
+          set={set}
+          credentials={credentials}
+          setCredential={setCredential}
+          keyHexes={keyHexes}
+          onBack={() => setShowGenerate(false)}
+          onParsed={(s) => {
+            finalize(s)
+            setShowGenerate(false)
+          }}
+        />
       ) : (
         <>
           {managerReady && (
@@ -815,7 +829,7 @@ function App() {
           )}
           <div className="stage-enter" key={`${workspace.phase}:${activeRoute}`} style={{ display: 'contents' }}>
             {showStart && (
-              <Scan
+              <Start
                 t={t}
                 busy={busy || workspace.phase === 'preparing'}
                 scope={scope}
@@ -827,55 +841,77 @@ function App() {
                 progress={scanProgress}
               />
             )}
-            {managerReady && activeRoute !== 'changes' && system && displaySystem && finalSystem && inventory && (
-              <Refine
+            {managerReady && activeRoute === 'overview' && displaySystem && finalSystem && inventory && (
+              <Overview
                 t={t}
-                route={activeRoute}
-                base={curatedMergeBase ?? system}
-                canonicalSystem={themedSystem ?? system}
                 system={displaySystem}
                 finalSystem={finalSystem}
                 inventory={inventory}
                 settings={settings}
                 set={set}
-                credentials={credentials}
-                renames={renames}
-                onRename={(scope, key, value) => setRenames((r) => ({ ...r, [scope]: { ...r[scope], [key]: value } }))}
-                onRepoint={onRepoint}
-                onSwap={onSwap}
+                base={curatedMergeBase ?? displaySystem}
                 suggestions={curatedMergeBase?.suggestedMerges ?? []}
                 accepted={Object.fromEntries([...appliedMergeIds].map((id) => [id, true]))}
                 onToggleMerge={toggleMerge}
                 mergeImpacts={mergeImpacts}
                 onRequestMergeImpact={requestMergeImpact}
-                preview={preview}
+                mergeControlsSealed={applyStarted}
                 busy={busy}
                 applyProgress={applyProgress}
-                mergeControlsSealed={applyStarted}
-                draftChangeSet={draftChangeSet}
                 snapshotHistory={snapshotHistory}
-                snapshotPending={snapshotPending}
-                snapshotError={snapshotError}
-                cleanupPreview={cleanupPreview}
-                cleanupResult={cleanupResult}
-                cleanupPending={cleanupPending}
-                onResolveDeviation={handleResolveDeviation}
-                onPreviewCleanup={() => {
-                  setCleanupPending(true)
-                  post({ type: 'preview-legacy-typography-cleanup' })
-                }}
-                onApplyCleanup={(ids) => {
-                  setCleanupPending(true)
-                  post({ type: 'apply-legacy-typography-cleanup', ids })
-                }}
-                onLoadSnapshots={loadSnapshotHistory}
-                onSaveSnapshot={saveCurrentSnapshot}
-                onDeleteSnapshot={removeSnapshot}
+                onGenerate={() => setShowGenerate(true)}
                 onOpenRoute={(nextRoute) => dispatchWorkspace({ type: 'set-route', route: nextRoute })}
                 onBack={reset}
-                onApply={apply}
               />
             )}
+            {managerReady &&
+              activeRoute !== 'changes' &&
+              activeRoute !== 'overview' &&
+              system &&
+              displaySystem &&
+              finalSystem &&
+              inventory && (
+                <Refine
+                  t={t}
+                  route={activeRoute}
+                  canonicalSystem={themedSystem ?? system}
+                  system={displaySystem}
+                  finalSystem={finalSystem}
+                  inventory={inventory}
+                  settings={settings}
+                  set={set}
+                  credentials={credentials}
+                  renames={renames}
+                  onRename={(scope, key, value) => setRenames((r) => ({ ...r, [scope]: { ...r[scope], [key]: value } }))}
+                  onRepoint={onRepoint}
+                  onSwap={onSwap}
+                  preview={preview}
+                  busy={busy}
+                  applyProgress={applyProgress}
+                  draftChangeSet={draftChangeSet}
+                  snapshotHistory={snapshotHistory}
+                  snapshotPending={snapshotPending}
+                  snapshotError={snapshotError}
+                  cleanupPreview={cleanupPreview}
+                  cleanupResult={cleanupResult}
+                  cleanupPending={cleanupPending}
+                  onResolveDeviation={handleResolveDeviation}
+                  onPreviewCleanup={() => {
+                    setCleanupPending(true)
+                    post({ type: 'preview-legacy-typography-cleanup' })
+                  }}
+                  onApplyCleanup={(ids) => {
+                    setCleanupPending(true)
+                    post({ type: 'apply-legacy-typography-cleanup', ids })
+                  }}
+                  onLoadSnapshots={loadSnapshotHistory}
+                  onSaveSnapshot={saveCurrentSnapshot}
+                  onDeleteSnapshot={removeSnapshot}
+                  onOpenRoute={(nextRoute) => dispatchWorkspace({ type: 'set-route', route: nextRoute })}
+                  onBack={reset}
+                  onApply={apply}
+                />
+              )}
             {managerReady && activeRoute === 'changes' && result && workspace.phase === 'applied' && (
               <Done
                 t={t}
@@ -905,7 +941,6 @@ function App() {
                 <Refine
                   t={t}
                   route={activeRoute}
-                  base={curatedMergeBase ?? system}
                   canonicalSystem={themedSystem ?? system}
                   system={displaySystem}
                   finalSystem={finalSystem}
@@ -919,15 +954,9 @@ function App() {
                   }
                   onRepoint={onRepoint}
                   onSwap={onSwap}
-                  suggestions={curatedMergeBase?.suggestedMerges ?? []}
-                  accepted={Object.fromEntries([...appliedMergeIds].map((id) => [id, true]))}
-                  onToggleMerge={toggleMerge}
-                  mergeImpacts={mergeImpacts}
-                  onRequestMergeImpact={requestMergeImpact}
                   preview={preview}
                   busy={busy || workspace.phase === 'applying'}
                   applyProgress={applyProgress}
-                  mergeControlsSealed={applyStarted}
                   draftChangeSet={draftChangeSet}
                   snapshotHistory={snapshotHistory}
                   snapshotPending={snapshotPending}
@@ -1277,113 +1306,6 @@ function SettingsSheet(props: {
         <button className="btn" onClick={onCopy}>
           {t('copySettings')}
         </button>
-      </div>
-    </>
-  )
-}
-
-// --- 1. Scan ----------------------------------------------------------------
-
-function Scan({
-  t,
-  busy,
-  scope,
-  selCount,
-  settings,
-  setScope,
-  onScan,
-  onCancel,
-  progress,
-}: {
-  t: Translator
-  busy: boolean
-  scope: ScanScope
-  selCount: number
-  settings: PluginSettings
-  setScope: (s: ScanScope) => void
-  onScan: () => void
-  onCancel: () => void
-  progress: { done: number; total: number } | null
-}) {
-  const selectionEmpty = scope === 'selection' && selCount === 0
-  const hasLastRun = settings.lastColors > 0 || settings.lastType > 0
-  return (
-    <>
-      <div className="body">
-        <div className="hero">
-          <div className="hero-copy">
-            <div className="eyebrow">{t('startEyebrow')}</div>
-            <h2>{t('landingTitle')}</h2>
-            <p>{t('landingBody')}</p>
-          </div>
-          <div className="source-panel">
-            <div className="source-head">
-              <span>{t('scanSource')}</span>
-              <LayersIcon size={13} />
-            </div>
-            <div className="source">
-              <Segmented
-                value={scope}
-                onChange={setScope}
-                options={[
-                  { label: t('scopePage'), value: 'page' },
-                  { label: t('scopeSelection'), value: 'selection' },
-                  { label: t('scopeFile'), value: 'file' },
-                ]}
-              />
-              <div className={`count-badge${selectionEmpty ? ' warn' : ''}`}>
-                {scope === 'selection'
-                  ? selectionEmpty
-                    ? t('selectionEmpty')
-                    : t('selectionCount', { n: selCount })
-                  : scope === 'file'
-                    ? t('fileHint')
-                    : t('wholePageHint')}
-              </div>
-            </div>
-            {hasLastRun && <div className="last-run">{t('lastRun', { c: settings.lastColors, t: settings.lastType })}</div>}
-          </div>
-          <div className="trust-row">
-            <span>{t('localFirst')}</span>
-            <span>{t('noWritesBeforeApply')}</span>
-          </div>
-          <div className="start-flow">
-            <div>
-              <span>01</span>
-              <b>{t('flowFind')}</b>
-              <small>{t('flowFindHint')}</small>
-            </div>
-            <div>
-              <span>02</span>
-              <b>{t('flowConsolidate')}</b>
-              <small>{t('flowConsolidateHint')}</small>
-            </div>
-            <div>
-              <span>03</span>
-              <b>{t('flowApply')}</b>
-              <small>{t('flowApplyHint')}</small>
-            </div>
-          </div>
-        </div>
-        {busy && (
-          <div style={{ marginTop: 4 }}>
-            <ProgressBar />
-            <div className="hint" style={{ textAlign: 'center', marginTop: 8 }}>
-              {progress && progress.total > 0 ? t('scanProgress', { done: progress.done, total: progress.total }) : t('scanning')}
-            </div>
-          </div>
-        )}
-      </div>
-      <div className="footer">
-        {busy ? (
-          <button className="btn-ghost" onClick={onCancel}>
-            {t('cancelScan')}
-          </button>
-        ) : (
-          <button className="btn-primary" disabled={selectionEmpty} onClick={onScan}>
-            {t('scan')}
-          </button>
-        )}
       </div>
     </>
   )
@@ -1934,259 +1856,6 @@ function Generate(props: {
   )
 }
 
-// --- merge suggestions (curated in Refine) ----------------------------------
-
-/** Tiered panel of the AI/heuristic same-purpose merge suggestions. Recommended
- *  ones default on, optional off; each is reversible (untoggling re-derives). */
-function SuggestionPanel(props: {
-  t: Translator
-  base: DesignSystem
-  suggestions: MergeSuggestion[]
-  accepted: Record<string, boolean>
-  onToggle: (id: string) => void
-  impacts: Record<string, MergeImpactView>
-  onRequestImpact: (suggestionId: string, key: string, before: DesignSystem, after: DesignSystem) => void
-  sealed: boolean
-  embedded?: boolean
-}) {
-  const { t, base, suggestions, accepted, onToggle, impacts, onRequestImpact, sealed, embedded } = props
-  if (!suggestions.length) return null
-  const recommended = suggestions.filter((s) => s.tier === 'recommended')
-  const optional = suggestions.filter((s) => s.tier !== 'recommended')
-  const onCount = suggestions.filter((s) => accepted[s.id]).length
-  const impactContextFor = (suggestion: MergeSuggestion) => {
-    const withoutCurrent = new Set(suggestions.filter((item) => item.id !== suggestion.id && accepted[item.id]).map((item) => item.id))
-    const before = replayMergeSuggestions(base, withoutCurrent).system
-    const applied = applyMerge(before, suggestion)
-    const key = `${fingerprintSystem(before)}>${fingerprintSystem(applied.system)}`
-    return { before, after: applied.system, dryRun: applied.dryRun, key }
-  }
-  return (
-    <div style={{ marginBottom: 12 }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        {!embedded && (
-          <Section>
-            {t('mergeSuggestions')} · {onCount}/{suggestions.length}
-          </Section>
-        )}
-        <span className="hint" style={{ margin: embedded ? '6px 0 0' : '12px 0 0' }}>
-          {sealed ? t('mergeSealed') : t('mergeRefineBoundary')}
-        </span>
-      </div>
-      {recommended.length > 0 && <div className="role-cat">{t('tierRecommended')}</div>}
-      {recommended.map((s) => {
-        const context = impactContextFor(s)
-        return (
-          <SuggestionCard
-            key={s.id}
-            t={t}
-            base={base}
-            suggestion={s}
-            dryRun={context.dryRun}
-            impactBefore={context.before}
-            impactAfter={context.after}
-            impactKey={context.key}
-            impact={impacts[s.id]}
-            applied={!!accepted[s.id]}
-            sealed={sealed}
-            onRequestImpact={onRequestImpact}
-            onToggle={() => onToggle(s.id)}
-          />
-        )
-      })}
-      {optional.length > 0 && <div className="role-cat">{t('tierOptional')}</div>}
-      {optional.map((s) => {
-        const context = impactContextFor(s)
-        return (
-          <SuggestionCard
-            key={s.id}
-            t={t}
-            base={base}
-            suggestion={s}
-            dryRun={context.dryRun}
-            impactBefore={context.before}
-            impactAfter={context.after}
-            impactKey={context.key}
-            impact={impacts[s.id]}
-            applied={!!accepted[s.id]}
-            sealed={sealed}
-            onRequestImpact={onRequestImpact}
-            onToggle={() => onToggle(s.id)}
-          />
-        )
-      })}
-    </div>
-  )
-}
-
-function SuggestionCard(props: {
-  t: Translator
-  base: DesignSystem
-  suggestion: MergeSuggestion
-  dryRun: MergeDryRun
-  impactBefore: DesignSystem
-  impactAfter: DesignSystem
-  impactKey: string
-  impact?: MergeImpactView
-  applied: boolean
-  sealed: boolean
-  onRequestImpact: (suggestionId: string, key: string, before: DesignSystem, after: DesignSystem) => void
-  onToggle: () => void
-}) {
-  const { t, base, suggestion: s, dryRun, impactBefore, impactAfter, impactKey, impact, applied, sealed, onRequestImpact, onToggle } = props
-  const [expanded, setExpanded] = useState(false)
-  const [previewing, setPreviewing] = useState(false)
-  useEffect(() => {
-    if (expanded && dryRun.canApply && impact?.key !== impactKey) {
-      onRequestImpact(s.id, impactKey, impactBefore, impactAfter)
-    }
-  }, [expanded, dryRun.canApply, impact?.key, impactKey, impactBefore, impactAfter, onRequestImpact, s.id])
-  // Visuals come from the BASE system: an accepted suggestion removes its `from`
-  // items from the merged system, so we'd lose the before→after picture otherwise.
-  const colorVal = (name: string) => base.colorPrimitives.find((p) => p.name === name)?.value
-  const tokenOf = (name: string) => base.textTokens.find((token) => token.name === name)
-  const sizeOf = (name: string) => tokenOf(name)?.fontSize
-  const sizeChip = (name: string) => {
-    const px = sizeOf(name)
-    return px != null ? `${Math.round(px)}px` : name
-  }
-  const survivor =
-    s.kind === 'color' ? (
-      <span className="dot" style={{ background: colorVal(s.into) }} title={s.into} />
-    ) : s.kind === 'size' ? (
-      <span className="chip">{sizeChip(s.into)}</span>
-    ) : (
-      <span className="chip">{s.into}</span>
-    )
-  const destinationToken = s.kind === 'size' ? tokenOf(s.into) : undefined
-  const removedCount =
-    dryRun.before.colorPrimitives +
-    dryRun.before.semanticColors +
-    dryRun.before.textTokens -
-    dryRun.after.colorPrimitives -
-    dryRun.after.semanticColors -
-    dryRun.after.textTokens
-  return (
-    <div
-      className={`merge-card ${applied ? 'on' : 'off'}`}
-      tabIndex={0}
-      onMouseEnter={() => setPreviewing(true)}
-      onMouseLeave={() => setPreviewing(false)}
-      onFocus={() => setPreviewing(true)}
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setPreviewing(false)
-      }}
-    >
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <div className="merge-vis">
-          <span className="merge-before">
-            {s.from.map((name) =>
-              s.kind === 'color' ? (
-                <span key={name} className="dot" style={{ background: colorVal(name) }} title={name} />
-              ) : (
-                <span key={name} className="chip">
-                  {s.kind === 'size' ? sizeChip(name) : name}
-                </span>
-              ),
-            )}
-          </span>
-          <span className="merge-arrow">→</span>
-          {survivor}
-        </div>
-        <div className="merge-reason">{s.rationale}</div>
-        {previewing && s.kind === 'color' && (
-          <div style={{ display: 'flex', gap: 4, marginTop: 6 }}>
-            {[...s.from, s.into].map((name) => (
-              <span
-                key={name}
-                title={name}
-                style={{ width: 28, height: 18, borderRadius: 4, background: colorVal(name), border: '1px solid var(--border)' }}
-              />
-            ))}
-          </div>
-        )}
-        {previewing && destinationToken && (
-          <div
-            style={{
-              marginTop: 6,
-              fontFamily: destinationToken.fontFamily,
-              fontStyle: /italic|oblique/i.test(destinationToken.fontStyle) ? 'italic' : 'normal',
-              fontWeight: destinationToken.fontStyle,
-              fontSize: Math.min(destinationToken.fontSize, 24),
-            }}
-          >
-            {SAMPLE}
-          </div>
-        )}
-        <button
-          type="button"
-          className="btn-ghost"
-          style={{ padding: '2px 6px', fontSize: 11, marginTop: 6 }}
-          onClick={() => setExpanded((value) => !value)}
-          aria-expanded={expanded}
-        >
-          {expanded ? t('mergeHideImpact') : t('mergeShowImpact')}
-        </button>
-        {expanded && (
-          <div className="hint" style={{ marginTop: 6 }}>
-            <div>{t('mergeImpactCounts', { removed: removedCount, moved: dryRun.sourceIdsMoved.length })}</div>
-            <div>
-              {t('mergeImpactLinks', {
-                aliases: dryRun.aliasesRepointed.length,
-                axes: dryRun.removedAxisKeys.length,
-              })}
-            </div>
-            {!dryRun.canApply ? (
-              <div>{t('mergeDocumentImpactUnavailable')}</div>
-            ) : impact?.key !== impactKey || impact.pending || !impact.result ? (
-              <div>{t('mergeDocumentImpactLoading')}</div>
-            ) : (
-              <>
-                <div>
-                  {t('mergeDocumentImpactBefore', {
-                    colors: impact.result.before.rebindColors,
-                    text: impact.result.before.rebindText,
-                    styles: impact.result.before.styles,
-                  })}
-                </div>
-                <div>
-                  {t('mergeDocumentImpactAfter', {
-                    colors: impact.result.after.rebindColors,
-                    text: impact.result.after.rebindText,
-                    styles: impact.result.after.styles,
-                  })}
-                </div>
-                <div>
-                  {t('mergeDocumentImpactChanged', {
-                    colors: impact.result.changed.rebindColors,
-                    text: impact.result.changed.rebindText,
-                    styles: impact.result.changed.styles,
-                  })}
-                </div>
-              </>
-            )}
-            <div>{t('mergeDocumentBoundary')}</div>
-            {dryRun.conflicts.map((conflict) => (
-              <div key={`${conflict.code}:${conflict.item ?? ''}`} style={{ color: 'var(--danger)' }}>
-                {conflict.message}
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-      <button
-        type="button"
-        className={applied ? 'btn-ghost' : 'btn'}
-        disabled={sealed || (!applied && !dryRun.canApply)}
-        onClick={onToggle}
-        title={!applied && !dryRun.canApply ? dryRun.conflicts.map((conflict) => conflict.message).join(' ') : undefined}
-      >
-        {applied ? t('mergeUndo') : t('mergeApply')}
-      </button>
-    </div>
-  )
-}
-
 function healthRatioText(t: Translator, metric: HealthRatio | NamingConsistencyMetric): string {
   const covered = 'covered' in metric ? metric.covered : metric.valid
   if (metric.pct === null) {
@@ -2283,192 +1952,6 @@ function HealthPanel(props: { t: Translator; report: HealthReport; placement: 'r
           </div>
         )
       })}
-    </details>
-  )
-}
-
-function policyMetricText(count: number, limit: number): string {
-  return `${count}/${limit}`
-}
-
-function PolicyFindingRow(props: {
-  t: Translator
-  finding: PolicyFinding
-  reason: string
-  onReasonChange: (value: string) => void
-  onApprove: () => void
-  onRemove: () => void
-}) {
-  const { t, finding, reason, onReasonChange, onApprove, onRemove } = props
-  return (
-    <div style={{ borderTop: '1px solid var(--border)', padding: '8px 0' }}>
-      <div style={{ fontSize: 11, lineHeight: 1.5, color: finding.excepted ? 'var(--faint)' : 'var(--warn)' }}>
-        [{finding.rule}] {finding.message}
-      </div>
-      {finding.excepted ? (
-        <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 6 }}>
-          <span className="hint" style={{ flex: 1, margin: 0 }}>
-            {t('policyExceptionReason', { reason: finding.exceptionReason ?? '' })}
-          </span>
-          <button className="btn-ghost" style={{ padding: '3px 7px', fontSize: 10 }} onClick={onRemove}>
-            {t('policyRemoveException')}
-          </button>
-        </div>
-      ) : (
-        <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 6 }}>
-          <input
-            className="field"
-            style={{ flex: 1, minWidth: 0, padding: '5px 7px' }}
-            value={reason}
-            placeholder={t('policyExceptionPlaceholder')}
-            aria-label={t('policyExceptionPlaceholder')}
-            onChange={(event) => onReasonChange(event.target.value)}
-          />
-          <button className="btn-ghost" style={{ padding: '3px 7px', fontSize: 10 }} disabled={!reason.trim()} onClick={onApprove}>
-            {t('policyApproveException')}
-          </button>
-        </div>
-      )}
-    </div>
-  )
-}
-
-function PolicyPanel(props: { t: Translator; report: PolicyReport; policy: TokenPolicy; onPolicyChange: (policy: TokenPolicy) => void }) {
-  const { t, report, policy, onPolicyChange } = props
-  const [reasons, setReasons] = useState<Record<string, string>>({})
-  const unresolved = report.findings.filter((finding) => !finding.excepted).length
-  const metrics = report.metrics
-  return (
-    <details className="advanced" style={{ marginTop: 12 }} open>
-      <summary>
-        {t('policyTitle')} · {unresolved}
-      </summary>
-      <p className="hint" style={{ marginTop: 6 }}>
-        {t('policyHint')}
-      </p>
-      <div className="preflight">
-        <div className="stat">
-          <span className="k">{t('policyColorBudget')}</span>
-          <span className="v">{policyMetricText(metrics.colorPrimitives.count, metrics.colorPrimitives.limit)}</span>
-        </div>
-        <div className="stat">
-          <span className="k">{t('policySemanticBudget')}</span>
-          <span className="v">{policyMetricText(metrics.semanticRoles.count, metrics.semanticRoles.limit)}</span>
-        </div>
-        <div className="stat">
-          <span className="k">{t('policyTextBudget')}</span>
-          <span className="v">{policyMetricText(metrics.textStyles.count, metrics.textStyles.limit)}</span>
-        </div>
-        <div className="stat">
-          <span className="k">{t('policyLargestFamily')}</span>
-          <span className="v">
-            {metrics.largestColorFamily.family ?? '—'} ·{' '}
-            {policyMetricText(metrics.largestColorFamily.count, metrics.largestColorFamily.limit)}
-          </span>
-        </div>
-        <div className="stat">
-          <span className="k">{t('policyUnsupportedRoles')}</span>
-          <span className="v">{metrics.unsupportedSemanticRoles}</span>
-        </div>
-      </div>
-      {report.findings.length === 0 ? (
-        <div className="hint" style={{ marginTop: 8 }}>
-          {t('policyClean')}
-        </div>
-      ) : (
-        report.findings.map((finding) => (
-          <PolicyFindingRow
-            key={finding.id}
-            t={t}
-            finding={finding}
-            reason={reasons[finding.id] ?? ''}
-            onReasonChange={(value) => setReasons((current) => ({ ...current, [finding.id]: value }))}
-            onApprove={() => {
-              onPolicyChange(addPolicyException(policy, finding.rule, finding.target, reasons[finding.id] ?? ''))
-              setReasons((current) => ({ ...current, [finding.id]: '' }))
-            }}
-            onRemove={() => onPolicyChange(removePolicyException(policy, finding.id))}
-          />
-        ))
-      )}
-      <div className="hint" style={{ marginTop: 8 }}>
-        {t('policyFingerprint', { fingerprint: report.fingerprint })}
-      </div>
-    </details>
-  )
-}
-
-function ContinuousManagerPanel({ t, report }: { t: Translator; report: ContinuousManagerReport }) {
-  return (
-    <details className="advanced" style={{ marginTop: 12 }}>
-      <summary>{t('continuousTitle')}</summary>
-      <p className="hint" style={{ marginTop: 6 }}>
-        {report.baseline === 'snapshot'
-          ? report.unchanged
-            ? t('continuousUnchanged')
-            : t('continuousChanged', {
-                colors: report.newColorFingerprints.length,
-                type: report.newTextFingerprints.length,
-              })
-          : report.baseline === 'legacy-snapshot'
-            ? t('continuousLegacy')
-            : t('continuousNoBaseline')}
-      </p>
-      <div className="stat">
-        <span className="k">{t('policyColorBudget')}</span>
-        <span className="v">{formatTrend(report.tokenTrend.colorPrimitives)}</span>
-      </div>
-      <div className="stat">
-        <span className="k">{t('policySemanticBudget')}</span>
-        <span className="v">{formatTrend(report.tokenTrend.semanticRoles)}</span>
-      </div>
-      <div className="stat">
-        <span className="k">{t('policyTextBudget')}</span>
-        <span className="v">{formatTrend(report.tokenTrend.textStyles)}</span>
-      </div>
-      <div className="stat">
-        <span className="k">{t('continuousExceptions')}</span>
-        <span className="v">{formatTrend(report.tokenTrend.policyExceptions)}</span>
-      </div>
-    </details>
-  )
-}
-
-function formatTrend(value: number): string {
-  return value > 0 ? `+${value}` : String(value)
-}
-
-function ReconciliationPanel({ t, report }: { t: Translator; report: ReconciliationReport }) {
-  return (
-    <details className="advanced" style={{ marginTop: 12 }}>
-      <summary>
-        {t('reconcileTitle')} · {report.conflicts}
-      </summary>
-      <p className="hint" style={{ marginTop: 6 }}>
-        {t('reconcileHint')}
-      </p>
-      {(
-        [
-          ['reuse', report.counts.reuse],
-          ['reuse-user-owned', report.counts['reuse-user-owned']],
-          ['create', report.counts.create],
-          ['rename-create', report.counts['rename-create']],
-          ['deprecate', report.counts.deprecate],
-        ] as const
-      ).map(([action, count]) => (
-        <div className="stat" key={action}>
-          <span className="k">{t(`reconcile_${action}` as StringKey)}</span>
-          <span className="v">{count}</span>
-        </div>
-      ))}
-      {report.items
-        .filter((item) => item.action === 'rename-create')
-        .slice(0, 8)
-        .map((item) => (
-          <div className="hint" key={item.id} style={{ marginTop: 4 }}>
-            {item.proposedName}: {item.reason}
-          </div>
-        ))}
     </details>
   )
 }
@@ -2787,7 +2270,6 @@ function NameIdeasButton({ open, onClick }: { open: boolean; onClick: () => void
 function Refine(props: {
   t: Translator
   route: WorkspaceRoute
-  base: DesignSystem // current curated pre-merge system for card visuals/dry-runs
   canonicalSystem: DesignSystem // pre-rename names used by overlay state
   system: DesignSystem // current curated + merged system
   finalSystem: DesignSystem // exact system used by preview/export/apply
@@ -2799,15 +2281,9 @@ function Refine(props: {
   onRename: (scope: keyof RenameMaps, key: string, value: string) => void
   onRepoint: (mode: ModeKey, role: string, primitive: string) => void
   onSwap: (mode: ModeKey, roleA: string, roleB: string) => void
-  suggestions: MergeSuggestion[]
-  accepted: Record<string, boolean>
-  onToggleMerge: (id: string) => void
-  mergeImpacts: Record<string, MergeImpactView>
-  onRequestMergeImpact: (suggestionId: string, key: string, before: DesignSystem, after: DesignSystem) => void
   preview: PreviewResult | null
   busy: boolean
   applyProgress: ApplyProgress | null
-  mergeControlsSealed: boolean
   draftChangeSet: DraftChangeSet
   snapshotHistory: SnapshotHistory | null
   snapshotPending: SnapshotOperation | null
@@ -2828,7 +2304,6 @@ function Refine(props: {
   const {
     t,
     route,
-    base,
     canonicalSystem,
     system,
     finalSystem,
@@ -2840,15 +2315,9 @@ function Refine(props: {
     onRename,
     onRepoint,
     onSwap,
-    suggestions,
-    accepted,
-    onToggleMerge,
-    mergeImpacts,
-    onRequestMergeImpact,
     preview,
     busy,
     applyProgress,
-    mergeControlsSealed,
     draftChangeSet,
     snapshotHistory,
     snapshotPending,
@@ -2868,7 +2337,6 @@ function Refine(props: {
   } = props
   const [tab, setTab] = useState<RefineTab>(system.semanticColors.length ? 'semantic' : 'colors')
   const [changesTab, setChangesTab] = useState<ChangesTab>('plan')
-  const [showMerges, setShowMerges] = useState(true)
   // Per-token "name ideas" picker: which row's candidate chips are open, keyed
   // by `${scope}:${canonicalName}`. Context comes from each token's source nodes.
   const [openNames, setOpenNames] = useState<string | null>(null)
@@ -2887,7 +2355,6 @@ function Refine(props: {
     for (const id of fromIds) for (const c of typeCtxById.get(id) ?? []) set.add(c)
     return [...set]
   }
-  const mergesOn = suggestions.filter((s) => accepted[s.id]).length
   // Light/Dark editing: when the system has two modes, the semantic tab edits the
   // active mode (swatch, contrast, repoint, swap all reflect it).
   const hasDark = (system.modes?.length ?? 1) > 1
@@ -2927,16 +2394,10 @@ function Refine(props: {
   const primGroups = useMemo(() => groupPrimitives(system.colorPrimitives), [system.colorPrimitives])
   // Validate the FINAL (merged + renamed) names — that's what Apply will write.
   const issues = useMemo(() => validateSystem(finalSystem), [finalSystem])
-  const health = useMemo(() => auditHealth(finalSystem, inventory), [finalSystem, inventory])
   const policyReport = useMemo(() => evaluateTokenPolicy(finalSystem, settings.policy), [finalSystem, settings.policy])
   const deviationInbox = useMemo(
     () => buildDeviationInbox(finalSystem, inventory, settings.deviationResolutions, policyReport),
     [finalSystem, inventory, settings.deviationResolutions, policyReport],
-  )
-  const reconciliation = useMemo(() => buildReconciliationReport(finalSystem, inventory.library), [finalSystem, inventory.library])
-  const continuous = useMemo(
-    () => buildContinuousManagerReport(finalSystem, inventory, snapshotHistory?.snapshots[0], settings.policy),
-    [finalSystem, inventory, snapshotHistory, settings.policy],
   )
   const aiReviewPlan = useMemo(
     () => buildAiReviewPlan(finalSystem, inventory, settings.policy, settings.aiReviewCache),
@@ -2972,72 +2433,6 @@ function Refine(props: {
     <>
       <div className="body">
         <RouteIntro t={t} route={route} />
-        {route === 'overview' && (
-          <>
-            <div className="collections">
-              <div className="coll">
-                <div className="k">
-                  <span className="dot" style={{ width: 8, height: 8, background: 'var(--faint)', border: 'none' }} /> {t('collPrimitives')}
-                </div>
-                <div className="v">{system.colorPrimitives.length}</div>
-                <div className="sub">{settings.hidePrimitives ? t('hidden') : t('visible')}</div>
-              </div>
-              <div className="coll">
-                <div className="k">
-                  <span className="dot" style={{ width: 8, height: 8, background: 'var(--accent)', border: 'none' }} /> {t('collSemantic')}
-                </div>
-                <div className="v">{system.semanticColors.length + system.textTokens.length}</div>
-                <div className="sub">{t('collSemanticSub', { c: system.semanticColors.length, t: system.textTokens.length })}</div>
-              </div>
-            </div>
-            {suggestions.length > 0 && (
-              <details
-                className="merges-details optimization"
-                open={showMerges}
-                onToggle={(e) => setShowMerges((e.target as HTMLDetailsElement).open)}
-              >
-                <summary>
-                  <span>
-                    <b>{t('optimizationTitle')}</b>
-                    <small>{t('optimizationSummary', { raw: inventory.type.length, result: system.textTokens.length })}</small>
-                  </span>
-                  <span className="optimization-count">
-                    {mergesOn}/{suggestions.length}
-                  </span>
-                </summary>
-                <SuggestionPanel
-                  embedded
-                  t={t}
-                  base={base}
-                  suggestions={suggestions}
-                  accepted={accepted}
-                  onToggle={onToggleMerge}
-                  impacts={mergeImpacts}
-                  onRequestImpact={onRequestMergeImpact}
-                  sealed={mergeControlsSealed}
-                />
-              </details>
-            )}
-            {busy && (
-              <div style={{ marginBottom: 10 }}>
-                <ProgressBar />
-                {applyProgress && (
-                  <div className="hint" style={{ marginTop: 6, textAlign: 'center' }}>
-                    {t('applyProgress', {
-                      phase: applyProgress.phase === 'tokens' ? t('applyProgressTokens') : t('applyProgressRebind'),
-                      done: applyProgress.done,
-                      total: applyProgress.total,
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
-            <HealthPanel t={t} report={health} placement="refine" />
-            <PolicyPanel t={t} report={policyReport} policy={settings.policy} onPolicyChange={(policy) => set('policy', policy)} />
-            <ContinuousManagerPanel t={t} report={continuous} />
-            <ReconciliationPanel t={t} report={reconciliation} />
-          </>
-        )}
         {route === 'inbox' && (
           <>
             <DeviationInboxPanel
