@@ -14,17 +14,9 @@ import {
   RELAY_URL,
   type LiveProvider,
 } from './core/ai'
-import {
-  buildAiReviewPlan,
-  buildAiReviewPrompt,
-  cacheAiReviewDecisions,
-  parseAiReviewResponse,
-  type AiReviewDecision,
-  type AiReviewPlan,
-} from './core/aiReview'
 import { clusterAll } from './core/cluster'
 import { contrastRatio } from './core/color'
-import { buildDeviationInbox, dismissDeviation, resolveDeviation } from './core/deviations'
+import { buildDeviationInbox, resolveDeviation } from './core/deviations'
 import { estimateResult } from './core/estimate'
 import { toDTCG } from './core/export'
 import { buildHeuristicSystem, restoreDistinctInventoryValues, suggestKeyColors, withLocalMergeSuggestions } from './core/heuristic'
@@ -32,7 +24,7 @@ import { fingerprintSystem, replayMergeSuggestions } from './core/merge'
 import { deriveDarkMode } from './core/modes'
 import { primitiveNameCandidates, semanticRoleCandidates, textNameCandidates } from './core/naming'
 import { auditHealth, HEALTH_FINDING_LEVELS } from './core/audit'
-import { addPolicyException, DEFAULT_TOKEN_POLICY, evaluateTokenPolicy } from './core/policy'
+import { DEFAULT_TOKEN_POLICY, evaluateTokenPolicy } from './core/policy'
 import { diffSnapshots } from './core/snapshot'
 import { normalizeSystem } from './core/normalize'
 import { annotatePages } from './core/pages'
@@ -41,7 +33,7 @@ import { buildPrompt, parseSystem } from './core/prompt'
 import { reconcileText } from './core/reconcile'
 import { groupByHue, groupPrimitives } from './core/ramp'
 import { validateSystem } from './core/validate'
-import { generateSystem, generateText, keyFor, modelFor, type SessionCredentials } from './ui/aiClient'
+import { generateSystem, keyFor, modelFor, type SessionCredentials } from './ui/aiClient'
 import type { PluginToUI, UIToPlugin } from './shared/messages'
 import type {
   ApplyResult,
@@ -49,7 +41,6 @@ import type {
   DesignSystem,
   Deviation,
   DeviationAction,
-  DeviationInbox,
   HealthRatio,
   HealthReport,
   Inventory,
@@ -103,32 +94,11 @@ import {
 } from './ui/state/workspace'
 import { Start } from './ui/screens/Start'
 import { Overview } from './ui/screens/Overview'
+import { Inbox } from './ui/screens/Inbox'
+import { copyText } from './ui/clipboard'
 
 function post(message: UIToPlugin): void {
   parent.postMessage({ pluginMessage: message }, '*')
-}
-
-function fallbackCopyText(text: string): void {
-  const ta = document.createElement('textarea')
-  ta.value = text
-  ta.style.position = 'fixed'
-  ta.style.opacity = '0'
-  document.body.appendChild(ta)
-  ta.select()
-  try {
-    document.execCommand('copy')
-  } catch {
-    /* manual selection fallback */
-  }
-  document.body.removeChild(ta)
-}
-
-function copyText(text: string): void {
-  if (navigator.clipboard && window.isSecureContext) {
-    navigator.clipboard.writeText(text).catch(() => fallbackCopyText(text))
-  } else {
-    fallbackCopyText(text)
-  }
 }
 
 const SAMPLE = 'The quick brown fox'
@@ -864,54 +834,62 @@ function App() {
                 onBack={reset}
               />
             )}
-            {managerReady &&
-              activeRoute !== 'changes' &&
-              activeRoute !== 'overview' &&
-              system &&
-              displaySystem &&
-              finalSystem &&
-              inventory && (
-                <Refine
-                  t={t}
-                  route={activeRoute}
-                  canonicalSystem={themedSystem ?? system}
-                  system={displaySystem}
-                  finalSystem={finalSystem}
-                  inventory={inventory}
-                  settings={settings}
-                  set={set}
-                  credentials={credentials}
-                  renames={renames}
-                  onRename={(scope, key, value) => setRenames((r) => ({ ...r, [scope]: { ...r[scope], [key]: value } }))}
-                  onRepoint={onRepoint}
-                  onSwap={onSwap}
-                  preview={preview}
-                  busy={busy}
-                  applyProgress={applyProgress}
-                  draftChangeSet={draftChangeSet}
-                  snapshotHistory={snapshotHistory}
-                  snapshotPending={snapshotPending}
-                  snapshotError={snapshotError}
-                  cleanupPreview={cleanupPreview}
-                  cleanupResult={cleanupResult}
-                  cleanupPending={cleanupPending}
-                  onResolveDeviation={handleResolveDeviation}
-                  onPreviewCleanup={() => {
-                    setCleanupPending(true)
-                    post({ type: 'preview-legacy-typography-cleanup' })
-                  }}
-                  onApplyCleanup={(ids) => {
-                    setCleanupPending(true)
-                    post({ type: 'apply-legacy-typography-cleanup', ids })
-                  }}
-                  onLoadSnapshots={loadSnapshotHistory}
-                  onSaveSnapshot={saveCurrentSnapshot}
-                  onDeleteSnapshot={removeSnapshot}
-                  onOpenRoute={(nextRoute) => dispatchWorkspace({ type: 'set-route', route: nextRoute })}
-                  onBack={reset}
-                  onApply={apply}
-                />
-              )}
+            {managerReady && activeRoute === 'inbox' && finalSystem && inventory && (
+              <Inbox
+                t={t}
+                finalSystem={finalSystem}
+                inventory={inventory}
+                settings={settings}
+                set={set}
+                credentials={credentials}
+                renames={renames}
+                onResolveDeviation={handleResolveDeviation}
+                onRename={(scope, key, value) => setRenames((r) => ({ ...r, [scope]: { ...r[scope], [key]: value } }))}
+                onReview={() => dispatchWorkspace({ type: 'set-route', route: 'library' })}
+                onOpenRoute={(nextRoute) => dispatchWorkspace({ type: 'set-route', route: nextRoute })}
+                onBack={reset}
+              />
+            )}
+            {managerReady && activeRoute === 'library' && system && displaySystem && finalSystem && inventory && (
+              <Refine
+                t={t}
+                route={activeRoute}
+                canonicalSystem={themedSystem ?? system}
+                system={displaySystem}
+                finalSystem={finalSystem}
+                inventory={inventory}
+                settings={settings}
+                set={set}
+                renames={renames}
+                onRename={(scope, key, value) => setRenames((r) => ({ ...r, [scope]: { ...r[scope], [key]: value } }))}
+                onRepoint={onRepoint}
+                onSwap={onSwap}
+                preview={preview}
+                busy={busy}
+                applyProgress={applyProgress}
+                draftChangeSet={draftChangeSet}
+                snapshotHistory={snapshotHistory}
+                snapshotPending={snapshotPending}
+                snapshotError={snapshotError}
+                cleanupPreview={cleanupPreview}
+                cleanupResult={cleanupResult}
+                cleanupPending={cleanupPending}
+                onPreviewCleanup={() => {
+                  setCleanupPending(true)
+                  post({ type: 'preview-legacy-typography-cleanup' })
+                }}
+                onApplyCleanup={(ids) => {
+                  setCleanupPending(true)
+                  post({ type: 'apply-legacy-typography-cleanup', ids })
+                }}
+                onLoadSnapshots={loadSnapshotHistory}
+                onSaveSnapshot={saveCurrentSnapshot}
+                onDeleteSnapshot={removeSnapshot}
+                onOpenRoute={(nextRoute) => dispatchWorkspace({ type: 'set-route', route: nextRoute })}
+                onBack={reset}
+                onApply={apply}
+              />
+            )}
             {managerReady && activeRoute === 'changes' && result && workspace.phase === 'applied' && (
               <Done
                 t={t}
@@ -947,7 +925,6 @@ function App() {
                   inventory={inventory}
                   settings={settings}
                   set={set}
-                  credentials={credentials}
                   renames={renames}
                   onRename={(renameScope, key, value) =>
                     setRenames((current) => ({ ...current, [renameScope]: { ...current[renameScope], [key]: value } }))
@@ -964,7 +941,6 @@ function App() {
                   cleanupPreview={cleanupPreview}
                   cleanupResult={cleanupResult}
                   cleanupPending={cleanupPending}
-                  onResolveDeviation={handleResolveDeviation}
                   onPreviewCleanup={() => {
                     setCleanupPending(true)
                     post({ type: 'preview-legacy-typography-cleanup' })
@@ -1956,93 +1932,6 @@ function HealthPanel(props: { t: Translator; report: HealthReport; placement: 'r
   )
 }
 
-function DeviationInboxPanel(props: {
-  t: Translator
-  inbox: DeviationInbox
-  onOpen: (target: Deviation['target']) => void
-  onDismiss: (item: Deviation) => void
-  onRestoreAll: () => void
-  onResolve: (item: Deviation, action: Extract<DeviationAction, 'accept' | 'map' | 'merge'>) => void
-  onApproveException: (item: Deviation, reason: string) => void
-}) {
-  const { t, inbox, onOpen, onDismiss, onRestoreAll, onResolve, onApproveException } = props
-  const [reasons, setReasons] = useState<Record<string, string>>({})
-  const actionLabel = (action: DeviationAction) =>
-    t(
-      (
-        {
-          accept: 'inboxAccept',
-          map: 'inboxMap',
-          merge: 'inboxMerge',
-          ignore: 'inboxDismiss',
-          'approve-exception': 'policyApproveException',
-          review: 'inboxReview',
-        } as const
-      )[action],
-    )
-  return (
-    <details className="advanced" style={{ marginTop: 12 }} open>
-      <summary>
-        {t('inboxTitle')} · {inbox.visible.length}
-      </summary>
-      <p className="hint" style={{ marginTop: 6 }}>
-        {t('inboxHint')}
-      </p>
-      {inbox.visible.length === 0 ? (
-        <div className="hint">{t('inboxEmpty')}</div>
-      ) : (
-        inbox.visible.map((item) => (
-          <div key={`${item.id}:${item.fingerprint}`} style={{ borderTop: '1px solid var(--border)', padding: '8px 0' }}>
-            <div style={{ fontSize: 11, fontWeight: 600 }}>{item.title}</div>
-            <div className="hint" style={{ marginTop: 3 }}>
-              {item.detail}
-            </div>
-            <div className="hint" style={{ marginTop: 3 }}>
-              {item.impact}
-            </div>
-            {item.actions.includes('approve-exception') && (
-              <Field
-                value={reasons[item.id] ?? ''}
-                onChange={(value) => setReasons((current) => ({ ...current, [item.id]: value }))}
-                placeholder={t('policyExceptionPlaceholder')}
-                ariaLabel={t('policyExceptionPlaceholder')}
-              />
-            )}
-            <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-              {item.actions.map((action) => (
-                <button
-                  key={action}
-                  className="btn-ghost"
-                  style={{ padding: '3px 7px', fontSize: 10 }}
-                  disabled={action === 'approve-exception' && !(reasons[item.id] ?? '').trim()}
-                  onClick={() => {
-                    if (action === 'review') onOpen(item.target)
-                    else if (action === 'ignore') onDismiss(item)
-                    else if (action === 'approve-exception') onApproveException(item, reasons[item.id] ?? '')
-                    else onResolve(item, action)
-                  }}
-                >
-                  {actionLabel(action)}
-                </button>
-              ))}
-            </div>
-          </div>
-        ))
-      )}
-      {inbox.dismissed > 0 && (
-        <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 8 }}>
-          <span className="hint" style={{ flex: 1, margin: 0 }}>
-            {t('inboxDismissed', { n: inbox.dismissed })}
-          </span>
-          <button className="btn-ghost" style={{ padding: '3px 7px', fontSize: 10 }} onClick={onRestoreAll}>
-            {t('inboxRestore')}
-          </button>
-        </div>
-      )}
-    </details>
-  )
-}
-
 function LegacyCleanupPanel(props: {
   t: Translator
   preview: LegacyTypographyCleanupPreview | null
@@ -2089,109 +1978,6 @@ function LegacyCleanupPanel(props: {
         <div className="hint" style={{ marginTop: 8 }}>
           {t('cleanupResult', { removed: result.removed, skipped: result.skipped })}
         </div>
-      )}
-    </details>
-  )
-}
-
-function AiReviewPanel(props: {
-  t: Translator
-  plan: AiReviewPlan
-  settings: PluginSettings
-  credentials: SessionCredentials
-  onCache: (decisions: AiReviewDecision[]) => void
-  onApply: (decisions: AiReviewDecision[]) => void
-}) {
-  const { t, plan, settings, credentials, onCache, onApply } = props
-  const [response, setResponse] = useState('')
-  const [decisions, setDecisions] = useState<AiReviewDecision[]>([])
-  const [error, setError] = useState<string | null>(null)
-  const [pending, setPending] = useState(false)
-  const prompt = useMemo(() => buildAiReviewPrompt(plan), [plan])
-  const allDecisions = [...new Map([...plan.cachedDecisions, ...decisions].map((decision) => [decision.id, decision])).values()]
-
-  const acceptResponse = (text: string) => {
-    const parsed = parseAiReviewResponse(text, plan)
-    if (!parsed.ok) {
-      setError(parsed.errors.slice(0, 3).join(' '))
-      setDecisions([])
-      return
-    }
-    setError(null)
-    setDecisions(parsed.decisions)
-    onCache(parsed.decisions)
-  }
-
-  const runLocal = async () => {
-    if (settings.provider !== 'local' || plan.pendingItems.length === 0) return
-    setPending(true)
-    setError(null)
-    const generated = await generateText('local', prompt, settings, credentials)
-    setPending(false)
-    if (!generated.ok) {
-      setError(generated.error)
-      return
-    }
-    setResponse(generated.text)
-    acceptResponse(generated.text)
-  }
-
-  return (
-    <details className="advanced" style={{ marginTop: 12 }}>
-      <summary>
-        {t('aiReviewTitle')} · {plan.pendingItems.length}
-      </summary>
-      <p className="hint" style={{ marginTop: 6 }}>
-        {t('aiReviewHint', { cached: plan.cachedDecisions.length })}
-      </p>
-      {plan.allItems.length === 0 ? (
-        <div className="hint">{t('aiReviewEmpty')}</div>
-      ) : (
-        <>
-          <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
-            <button className="btn-ghost" style={{ flex: 1 }} disabled={plan.pendingItems.length === 0} onClick={() => copyText(prompt)}>
-              {t('aiReviewCopy')}
-            </button>
-            {settings.provider === 'local' && (
-              <button className="btn" style={{ flex: 1 }} disabled={pending || plan.pendingItems.length === 0} onClick={runLocal}>
-                {pending ? t('generating') : t('aiReviewLocal')}
-              </button>
-            )}
-          </div>
-          {plan.pendingItems.length > 0 && (
-            <>
-              <Field rows={4} value={response} onChange={setResponse} placeholder={t('aiReviewPaste')} ariaLabel={t('aiReviewPaste')} />
-              <button
-                className="btn-ghost"
-                style={{ width: '100%', marginTop: 6 }}
-                disabled={!response.trim()}
-                onClick={() => acceptResponse(response)}
-              >
-                {t('aiReviewValidate')}
-              </button>
-            </>
-          )}
-          {error && (
-            <div className="banner" style={{ marginTop: 8 }}>
-              {error}
-            </div>
-          )}
-          {allDecisions.length > 0 && (
-            <div style={{ marginTop: 8 }}>
-              {allDecisions.map((decision) => (
-                <div key={`${decision.id}:${decision.target ?? 'keep'}`} className="stat">
-                  <span className="k">{decision.id.replace(/^semantic:/, '')}</span>
-                  <span className="v">
-                    {decision.action === 'assign' ? decision.target : t('aiReviewKeep')} · {Math.round(decision.confidence * 100)}%
-                  </span>
-                </div>
-              ))}
-              <button className="btn" style={{ width: '100%', marginTop: 8 }} onClick={() => onApply(allDecisions)}>
-                {t('aiReviewApply')}
-              </button>
-            </div>
-          )}
-        </>
       )}
     </details>
   )
@@ -2276,7 +2062,6 @@ function Refine(props: {
   inventory: Inventory // source contexts for the per-token name picker
   settings: PluginSettings
   set: <K extends keyof PluginSettings>(k: K, v: PluginSettings[K]) => void
-  credentials: SessionCredentials
   renames: RenameMaps
   onRename: (scope: keyof RenameMaps, key: string, value: string) => void
   onRepoint: (mode: ModeKey, role: string, primitive: string) => void
@@ -2291,7 +2076,6 @@ function Refine(props: {
   cleanupPreview: LegacyTypographyCleanupPreview | null
   cleanupResult: LegacyTypographyCleanupResult | null
   cleanupPending: boolean
-  onResolveDeviation: (item: Deviation, action: Extract<DeviationAction, 'accept' | 'map' | 'merge'>) => void
   onPreviewCleanup: () => void
   onApplyCleanup: (ids: string[]) => void
   onLoadSnapshots: () => void
@@ -2310,7 +2094,6 @@ function Refine(props: {
     inventory,
     settings,
     set,
-    credentials,
     renames,
     onRename,
     onRepoint,
@@ -2325,7 +2108,6 @@ function Refine(props: {
     cleanupPreview,
     cleanupResult,
     cleanupPending,
-    onResolveDeviation,
     onPreviewCleanup,
     onApplyCleanup,
     onLoadSnapshots,
@@ -2394,15 +2176,6 @@ function Refine(props: {
   const primGroups = useMemo(() => groupPrimitives(system.colorPrimitives), [system.colorPrimitives])
   // Validate the FINAL (merged + renamed) names — that's what Apply will write.
   const issues = useMemo(() => validateSystem(finalSystem), [finalSystem])
-  const policyReport = useMemo(() => evaluateTokenPolicy(finalSystem, settings.policy), [finalSystem, settings.policy])
-  const deviationInbox = useMemo(
-    () => buildDeviationInbox(finalSystem, inventory, settings.deviationResolutions, policyReport),
-    [finalSystem, inventory, settings.deviationResolutions, policyReport],
-  )
-  const aiReviewPlan = useMemo(
-    () => buildAiReviewPlan(finalSystem, inventory, settings.policy, settings.aiReviewCache),
-    [finalSystem, inventory, settings.policy, settings.aiReviewCache],
-  )
   const issueFor = (scope: 'primitive' | 'semantic' | 'text', index: number) => issues.some((i) => i.scope === scope && i.index === index)
 
   // Each row is keyed by its canonical (post-merge) name and shows the rename
@@ -2433,41 +2206,6 @@ function Refine(props: {
     <>
       <div className="body">
         <RouteIntro t={t} route={route} />
-        {route === 'inbox' && (
-          <>
-            <DeviationInboxPanel
-              t={t}
-              inbox={deviationInbox}
-              onOpen={(target) => {
-                if (target === 'colors' || target === 'type' || target === 'semantic') {
-                  setTab(target)
-                  onOpenRoute('library')
-                }
-              }}
-              onDismiss={(item) => set('deviationResolutions', dismissDeviation(settings.deviationResolutions, item))}
-              onRestoreAll={() => set('deviationResolutions', [])}
-              onResolve={onResolveDeviation}
-              onApproveException={(item, reason) => {
-                const finding = policyReport.findings.find((entry) => entry.id === item.policyFindingId)
-                if (finding) set('policy', addPolicyException(settings.policy, finding.rule, finding.target, reason))
-              }}
-            />
-            <AiReviewPanel
-              t={t}
-              plan={aiReviewPlan}
-              settings={settings}
-              credentials={credentials}
-              onCache={(decisions) => set('aiReviewCache', cacheAiReviewDecisions(settings.aiReviewCache, aiReviewPlan, decisions))}
-              onApply={(decisions) => {
-                for (const decision of decisions) {
-                  if (decision.action !== 'assign' || !decision.target) continue
-                  const current = decision.id.replace(/^semantic:/, '')
-                  onRename('sem', canonicalName('sem', current), decision.target)
-                }
-              }}
-            />
-          </>
-        )}
         {route === 'changes' && (
           <>
             <Segmented
