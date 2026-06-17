@@ -2,21 +2,48 @@
 // also supports {placeholder} interpolation for strings that embed counts.
 //
 // The *mechanism* is lifted unchanged from the retired UI (per the foundation
-// doc: keep the i18n engine, re-author the string surface). The dictionary is
-// intentionally minimal at M0 and grows as screens land; it is re-authored in
-// full at M7.
+// doc: keep the i18n engine, re-author the string surface). The dictionary
+// grows as screens land and is consolidated/reviewed in full at M7.
 
 export type Locale = 'en' | 'ru'
 
 const dict = {
   appName: { en: 'LintSense', ru: 'LintSense' },
-  previewBadge: { en: '2.5 preview', ru: '2.5 превью' },
-  studioTitle: { en: 'System Studio', ru: 'System Studio' },
-  studioBody: {
-    en: 'The 2.5 interface is being rebuilt here against the existing engine. Screens arrive milestone by milestone.',
-    ru: 'Интерфейс 2.5 пересобирается здесь поверх существующего движка. Экраны появляются помилестонно.',
+  versionBadge: { en: '2.5', ru: '2.5' },
+  settings: { en: 'Settings', ru: 'Настройки' },
+  done: { en: 'Done', ru: 'Готово' },
+  language: { en: 'Language', ru: 'Язык' },
+  settingsMore: {
+    en: 'Naming, theming, policy, and AI settings arrive with later milestones.',
+    ru: 'Именование, темы, политика и настройки ИИ появятся в следующих этапах.',
   },
-  selectionCount: { en: 'Selection: {n} layer(s)', ru: 'Выделение: {n} слоёв' },
+
+  // scan / command bar
+  scopeLabel: { en: 'Scan scope', ru: 'Область скана' },
+  scopePage: { en: 'Page', ru: 'Страница' },
+  scopeSelection: { en: 'Selection', ru: 'Выделение' },
+  scopeFile: { en: 'File', ru: 'Файл' },
+  scan: { en: 'Scan', ru: 'Сканировать' },
+  rescan: { en: 'Rescan', ru: 'Пересканировать' },
+  cancel: { en: 'Cancel', ru: 'Отмена' },
+  scanProgress: { en: 'Scanning {done}/{total}', ru: 'Сканирование {done}/{total}' },
+  scanning: { en: 'Scanning…', ru: 'Сканирование…' },
+  selectionCount: { en: '{n} selected', ru: 'выбрано: {n}' },
+
+  // draft state
+  stateNone: { en: 'No system yet', ru: 'Системы пока нет' },
+  stateDraft: { en: 'Draft — not applied', ru: 'Черновик — не применён' },
+
+  // empty state
+  emptyTitle: { en: 'Build a design system', ru: 'Соберите дизайн-систему' },
+  emptyBody: {
+    en: 'Scan a page, selection, or the whole file to extract its colors and type into a reusable system.',
+    ru: 'Просканируйте страницу, выделение или весь файл, чтобы собрать цвета и типографику в систему.',
+  },
+
+  // post-scan summary (placeholder until the system canvas lands in M2)
+  scannedTitle: { en: 'Scan complete', ru: 'Скан завершён' },
+  scannedSummary: { en: '{colors} colors · {type} text tokens', ru: '{colors} цветов · {type} текстовых токенов' },
 } as const
 
 export type StringKey = keyof typeof dict
