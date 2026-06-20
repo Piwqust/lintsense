@@ -508,7 +508,9 @@ button {
   color: var(--c-text-subtle);
   transition: transform var(--dur-fast) var(--ease);
 }
-.section__chev[data-open='true'] {
+/* The collapse arrow rotates with the button's expanded state. (Previously keyed
+   on a data-open attribute the icon never received, so it never animated.) */
+.section__head[aria-expanded='true'] .section__chev {
   transform: rotate(180deg);
 }
 .section__body {
@@ -637,7 +639,6 @@ button {
   background: var(--c-surface-2);
 }
 .specimen-btn {
-  width: 100%;
   border: none;
   background: transparent;
   text-align: left;
@@ -726,6 +727,40 @@ button {
   to {
     transform: rotate(360deg);
   }
+}
+
+/* ---------- full-surface page (Merge Review) ---------- */
+
+.page {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: var(--c-bg);
+  display: flex;
+  flex-direction: column;
+  animation: fade var(--dur) var(--ease);
+}
+.page__head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4);
+  border-bottom: 1px solid var(--c-border);
+  background: var(--c-surface);
+}
+.page__title {
+  font-weight: 600;
+  font-size: var(--fs-lg);
+  letter-spacing: -0.01em;
+}
+.page__body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
 }
 
 /* ---------- drawer / overlay ---------- */

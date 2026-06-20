@@ -55,12 +55,13 @@ interface AttentionProps {
   onResolveDeviation: (item: Deviation, action: ResolveAction) => void
   onDismissDeviation: (item: Deviation) => void
   onRestoreDeviation: (id: string) => void
+  onOpenReview: () => void
 }
 
 export function AttentionPanel(props: AttentionProps) {
   const { t, health, policy, inbox, recon, merges } = props
   const { mergeIds, appliedMergeIds, dryRuns, impacts, onToggleMerge, onRequestImpact } = props
-  const { onResolveDeviation, onDismissDeviation, onRestoreDeviation } = props
+  const { onResolveDeviation, onDismissDeviation, onRestoreDeviation, onOpenReview } = props
 
   const dismissedItems = inbox.all.filter((d) => !inbox.visible.some((v) => v.id === d.id))
 
@@ -96,7 +97,16 @@ export function AttentionPanel(props: AttentionProps) {
         ) : null}
       </Section>
 
-      <Section title={`${t('mergesTitle')} · ${merges.length}`}>
+      <Section
+        title={`${t('mergesTitle')} · ${merges.length}`}
+        actions={
+          merges.length > 0 ? (
+            <Button size="sm" onClick={onOpenReview}>
+              {t('mergeReviewOpen')}
+            </Button>
+          ) : undefined
+        }
+      >
         {merges.length === 0 ? (
           <p className="subtle text-sm">{t('noSuggestions')}</p>
         ) : (

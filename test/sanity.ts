@@ -68,6 +68,7 @@ import {
   type SnapshotStorage,
 } from '../src/core/snapshot'
 import { runUi2CurationChecks } from './ui2-curation'
+import { runAiMergeChecks } from './ui2-aimerge'
 import { estimateDocumentBindingImpact } from '../src/sandbox/apply'
 import type { PluginToUI, UIToPlugin } from '../src/shared/messages'
 import {
@@ -91,6 +92,7 @@ function approx(a: number, b: number, eps = 0.01) {
 }
 
 runUi2CurationChecks(check)
+runAiMergeChecks(check)
 
 // --- color math ---
 check('ΔE identical = 0', approx(deltaE2000('#2d6cdf', '#2d6cdf'), 0))
@@ -1617,6 +1619,7 @@ const inv: Inventory = {
     policy: DEFAULT_TOKEN_POLICY,
     deviationResolutions: [],
     aiReviewCache: [],
+    aiMergeCache: [],
   }
   const sessionCredentials = { local: 'local-session-key', openai: 'openai-session-key', anthropic: 'anthropic-session-key' }
   check(

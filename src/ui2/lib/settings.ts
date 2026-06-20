@@ -26,6 +26,7 @@ export const DEFAULTS: PluginSettings = {
   policy: DEFAULT_TOKEN_POLICY,
   deviationResolutions: [],
   aiReviewCache: [],
+  aiMergeCache: [],
 }
 
 /** Settings safe to put on the clipboard — never includes any API key. */
@@ -40,5 +41,6 @@ export function redactSettings(settings: PluginSettings): PluginSettings {
     },
     deviationResolutions: settings.deviationResolutions.map((item) => ({ ...item })),
     aiReviewCache: settings.aiReviewCache.map((item) => ({ ...item })),
+    aiMergeCache: settings.aiMergeCache.map((item) => ({ ...item })),
   }
 }

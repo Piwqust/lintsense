@@ -128,6 +128,16 @@ export interface AiReviewCacheEntry {
   reasonCode: string
 }
 
+/** Cached AI decision for one merge suggestion, keyed by the suggestion's
+ *  evidence fingerprint so unchanged suggestions are never re-sent. */
+export interface AiMergeCacheEntry {
+  itemId: string
+  itemFingerprint: string
+  apply: boolean
+  confidence: number
+  reasonCode: string
+}
+
 const PROVIDERS: readonly Provider[] = [
   'copy-paste',
   'anthropic',
@@ -163,6 +173,7 @@ export interface PluginSettings {
   policy: TokenPolicy
   deviationResolutions: DeviationResolution[]
   aiReviewCache: AiReviewCacheEntry[]
+  aiMergeCache: AiMergeCacheEntry[]
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -281,6 +292,32 @@ function sanitizeAiReviewCache(value: unknown): AiReviewCacheEntry[] {
   return entries.slice(-250)
 }
 
+function sanitizeAiMergeCache(value: unknown): AiMergeCacheEntry[] {
+  if (!Array.isArray(value)) return []
+  const entries: AiMergeCacheEntry[] = []
+  for (const item of value) {
+    if (
+      !isRecord(item) ||
+      typeof item.itemId !== 'string' ||
+      typeof item.itemFingerprint !== 'string' ||
+      typeof item.apply !== 'boolean' ||
+      typeof item.confidence !== 'number' ||
+      !Number.isFinite(item.confidence) ||
+      typeof item.reasonCode !== 'string'
+    ) {
+      continue
+    }
+    entries.push({
+      itemId: item.itemId,
+      itemFingerprint: item.itemFingerprint,
+      apply: item.apply,
+      confidence: Math.min(1, Math.max(0, item.confidence)),
+      reasonCode: item.reasonCode,
+    })
+  }
+  return entries.slice(-250)
+}
+
 /**
  * Selects only canonical non-secret settings and migrates the legacy active
  * `model` field. Legacy credential and relay fields are never returned.
@@ -309,6 +346,7 @@ export function sanitizePersistedSettings(value: unknown): Partial<PluginSetting
   if (policy) clean.policy = policy
   clean.deviationResolutions = sanitizeDeviationResolutions(value.deviationResolutions)
   clean.aiReviewCache = sanitizeAiReviewCache(value.aiReviewCache)
+  clean.aiMergeCache = sanitizeAiMergeCache(value.aiMergeCache)
   return clean
 }
 

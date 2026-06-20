@@ -35,8 +35,23 @@ import type {
   VerifySnapshot,
 } from '../shared/types'
 import type { ModeKey } from '../core/overlay'
-import type { LiveProvider } from '../core/ai'
-import { cacheAiReviewDecisions, type AiReviewDecision, type AiReviewPlan } from '../core/aiReview'
+import { PROVIDER_CAPABILITIES, type LiveProvider } from '../core/ai'
+import {
+  buildAiReviewPlan,
+  buildAiReviewPrompt,
+  cacheAiReviewDecisions,
+  parseAiReviewResponse,
+  type AiReviewDecision,
+  type AiReviewPlan,
+} from '../core/aiReview'
+import {
+  applyAiMergeDecisions,
+  buildAiMergePlan,
+  buildAiMergePrompt,
+  cacheAiMergeDecisions,
+  parseAiMergeResponse,
+  type AiMergeDecision,
+} from '../core/aiMerge'
 import { post } from './lib/messaging'
 import { makeT } from './lib/i18n'
 import { DEFAULTS } from './lib/settings'
@@ -49,9 +64,11 @@ import { evaluateTokenPolicy } from '../core/policy'
 import { validateSystem } from '../core/validate'
 import {
   composeSystem,
+  defaultMergeSelection,
   emptyOverlays,
   mergeImpactPair,
   seedOverlays,
+  selectedMergeIds,
   setAlias,
   setRename,
   swapAliases,
@@ -61,9 +78,10 @@ import {
 } from './state/curation'
 import { Banner, Button, Field, IconButton, Progress, Section, Segmented, Select, Spinner, Toggle } from './components'
 import { GearIcon, HistoryIcon, ScanIcon, SparkleIcon } from './icons'
-import type { SessionCredentials } from './lib/aiClient'
+import { generateText, keyFor, type SessionCredentials } from './lib/aiClient'
 import { SystemCanvas } from './surfaces/SystemCanvas'
 import { AttentionPanel, type MergeImpactState } from './surfaces/AttentionPanel'
+import { MergeReview } from './surfaces/MergeReview'
 import { Inspector, type InspectTarget } from './surfaces/Inspector'
 import { PreviewApply } from './surfaces/PreviewApply'
 import { AiPanel } from './surfaces/AiPanel'
@@ -92,6 +110,16 @@ export function App() {
   const [credentials, setCredentials] = useState<SessionCredentials>({})
   const [showAi, setShowAi] = useState(false)
 
+  // Merge review page (M9): a dedicated full-surface view that takes over the
+  // main area. The AI curates consolidations into pre-checked boxes; this owns
+  // the live-call status for the merge and role passes.
+  const [showMergeReview, setShowMergeReview] = useState(false)
+  const [aiMergeBusy, setAiMergeBusy] = useState(false)
+  const [aiMergeError, setAiMergeError] = useState<string | null>(null)
+  const [aiMergeAutoRan, setAiMergeAutoRan] = useState(false)
+  const [aiRolesBusy, setAiRolesBusy] = useState(false)
+  const [aiRolesError, setAiRolesError] = useState<string | null>(null)
+
   // Maintenance: snapshots history, drift, legacy cleanup.
   const [showMaintenance, setShowMaintenance] = useState(false)
   const [snapshotHistory, setSnapshotHistory] = useState<SnapshotHistory | null>(null)
@@ -117,6 +145,7 @@ export function App() {
   const impactNonceRef = useRef(0)
   const impactReqRef = useRef<Record<string, number>>({})
   const previewNonceRef = useRef(0)
+  const aiMergeAutoRef = useRef<string | null>(null)
   const applyRequestRef = useRef(0)
   const activeApplyRef = useRef<{ requestId: number; draftFingerprint: string } | null>(null)
   const t = useMemo(() => makeT(settings.locale), [settings.locale])
@@ -273,6 +302,9 @@ export function App() {
     setPreview(null)
     setResult(null)
     setVerify(null)
+    setAiMergeAutoRan(false)
+    setAiMergeError(null)
+    setAiRolesError(null)
   }, [composed?.fingerprint])
 
   const draftFingerprint = composed?.fingerprint ?? null
@@ -296,6 +328,45 @@ export function App() {
   const recon = useMemo(() => (final ? buildReconciliationReport(final, inv?.library) : null), [final, inv])
   const merges = composed?.curatedBase.suggestedMerges ?? []
   const appliedMergeIds = useMemo(() => new Set(composed?.appliedMergeIds ?? []), [composed?.appliedMergeIds])
+
+  // AI merge curation (M9). The plan is computed against the curated base the
+  // suggestions reference; cached decisions are reused by evidence fingerprint.
+  const aiMergePlan = useMemo(
+    () => (composed && inventory ? buildAiMergePlan(composed.curatedBase, inventory, settings.aiMergeCache) : null),
+    [composed, inventory, settings.aiMergeCache],
+  )
+  const mergeDecisionsById = useMemo(() => {
+    const map: Record<string, AiMergeDecision> = {}
+    for (const d of aiMergePlan?.cachedDecisions ?? []) map[d.id] = d
+    return map
+  }, [aiMergePlan])
+  const rolePlan = useMemo(
+    () => (final && inventory ? buildAiReviewPlan(final, inventory, settings.policy, settings.aiReviewCache) : null),
+    [final, inventory, settings.policy, settings.aiReviewCache],
+  )
+  // Live-provider gating for the auto-run + page controls.
+  const isPaste = settings.provider === 'copy-paste'
+  const liveProvider = (isPaste ? 'anthropic' : settings.provider) as LiveProvider
+  const hasLiveKey =
+    !isPaste && (PROVIDER_CAPABILITIES[liveProvider].credential !== 'required' || keyFor(liveProvider, credentials).length > 0)
+
+  // Auto-run AI merge curation once per draft when a live provider key is set —
+  // the "AI handles it by default" path. Copy-paste and key-less providers wait
+  // for an explicit click on the Merge Review page. Guarded by a per-fingerprint
+  // ref so a re-render never re-fires the call.
+  useEffect(() => {
+    if (!aiMergePlan || !hasLiveKey) return
+    const fp = aiMergePlan.systemFingerprint
+    if (aiMergeAutoRef.current === fp) return
+    if (aiMergePlan.pendingItems.length === 0) {
+      aiMergeAutoRef.current = fp
+      return
+    }
+    aiMergeAutoRef.current = fp
+    setAiMergeAutoRan(true)
+    void runAiMerge(true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the per-fingerprint ref gates re-firing, not runAiMerge identity
+  }, [aiMergePlan, hasLiveKey])
   const issueCount =
     (inbox?.visible.length ?? 0) +
     (policyReport?.findings.filter((f) => !f.excepted).length ?? 0) +
@@ -362,6 +433,76 @@ export function App() {
       }
       return next
     })
+  }
+
+  // --- AI merge curation handlers (M9) ---
+  // Cache the decisions by fingerprint and fold them onto the desired merge set
+  // (a reversible overlay): apply=true selects a suggestion, apply=false clears
+  // it. The AI never writes — it only pre-checks the boxes here.
+  const onApplyMergeDecisions = (decisions: AiMergeDecision[]) => {
+    if (!aiMergePlan) return
+    set('aiMergeCache', cacheAiMergeDecisions(settings.aiMergeCache, aiMergePlan, decisions))
+    setOverlays((o) => ({ ...o, mergeIds: applyAiMergeDecisions(o.mergeIds, decisions) }))
+  }
+
+  // `auto` marks the unattended run fired by the effect below. On failure it
+  // releases the per-fingerprint guard so a later draft/key change can retry —
+  // otherwise a single transient error would silently disable auto-curation for
+  // the whole draft (the manual button still works regardless).
+  const runAiMerge = async (auto = false) => {
+    if (!aiMergePlan || aiMergePlan.pendingItems.length === 0 || aiMergeBusy) return
+    const fp = aiMergePlan.systemFingerprint
+    const releaseGuard = () => {
+      if (auto && aiMergeAutoRef.current === fp) aiMergeAutoRef.current = null
+    }
+    setAiMergeBusy(true)
+    setAiMergeError(null)
+    const gen = await generateText(liveProvider, buildAiMergePrompt(aiMergePlan), settings, credentials)
+    if (!gen.ok) {
+      setAiMergeBusy(false)
+      setAiMergeError(gen.error)
+      releaseGuard()
+      return
+    }
+    const parsed = parseAiMergeResponse(gen.text, aiMergePlan)
+    setAiMergeBusy(false)
+    if (parsed.ok) onApplyMergeDecisions(parsed.decisions)
+    else {
+      setAiMergeError(parsed.errors.slice(0, 2).join('; '))
+      releaseGuard()
+    }
+  }
+
+  const runAiRoles = async () => {
+    if (!rolePlan || rolePlan.pendingItems.length === 0 || aiRolesBusy) return
+    setAiRolesBusy(true)
+    setAiRolesError(null)
+    const gen = await generateText(liveProvider, buildAiReviewPrompt(rolePlan), settings, credentials)
+    if (!gen.ok) {
+      setAiRolesBusy(false)
+      setAiRolesError(gen.error)
+      return
+    }
+    const parsed = parseAiReviewResponse(gen.text, rolePlan)
+    setAiRolesBusy(false)
+    if (parsed.ok) onReviewResolved(rolePlan, parsed.decisions)
+    else setAiRolesError(parsed.errors.slice(0, 2).join('; '))
+  }
+
+  const onSelectAllMerges = () => {
+    if (!aiMergePlan) return
+    // Every foldable (non-blocked) suggestion, not just the AI-capped slice, so
+    // "Select all" never silently leaves an over-cap consolidation deselected.
+    const blocked = new Set(aiMergePlan.blockedIds)
+    setOverlays((o) => ({ ...o, mergeIds: new Set(merges.filter((m) => !blocked.has(m.id)).map((m) => m.id)) }))
+  }
+  const onResetMerges = () => {
+    if (!composed) return
+    setOverlays((o) => ({ ...o, mergeIds: selectedMergeIds(defaultMergeSelection(composed.curatedBase)) }))
+  }
+  const onApplyMergeSelection = () => {
+    setShowMergeReview(false)
+    openApply()
   }
 
   // --- maintenance handlers ---
@@ -508,6 +649,11 @@ export function App() {
             <span className="text-sm subtle">
               {t('issuesCount', { n: issueCount })} · {t('suggestionsCount', { n: merges.length })}
             </span>
+            {merges.length > 0 ? (
+              <Button icon={<SparkleIcon />} onClick={() => setShowMergeReview(true)}>
+                {t('mergeReviewOpen')}
+              </Button>
+            ) : null}
             <Button variant="primary" onClick={openApply} disabled={applying}>
               {sealed ? t('applied') : t('previewAndApply')}
             </Button>
@@ -561,6 +707,7 @@ export function App() {
                 onResolveDeviation={onResolveDeviation}
                 onDismissDeviation={onDismissDeviation}
                 onRestoreDeviation={onRestoreDeviation}
+                onOpenReview={() => setShowMergeReview(true)}
               />
             ) : null}
           </>
@@ -640,6 +787,37 @@ export function App() {
       ) : null}
 
       {showSettings ? <SettingsPanel t={t} settings={settings} set={set} onClose={() => setShowSettings(false)} /> : null}
+
+      {showMergeReview && composed && inventory && aiMergePlan && rolePlan ? (
+        <MergeReview
+          t={t}
+          merges={merges}
+          mergeIds={overlays.mergeIds}
+          appliedMergeIds={appliedMergeIds}
+          dryRuns={composed.dryRuns}
+          plan={aiMergePlan}
+          decisionsById={mergeDecisionsById}
+          rolePlan={rolePlan}
+          isPaste={isPaste}
+          liveProvider={liveProvider}
+          credentials={credentials}
+          setCredential={setCredential}
+          aiBusy={aiMergeBusy}
+          aiError={aiMergeError}
+          autoRan={aiMergeAutoRan}
+          onRunAi={runAiMerge}
+          onApplyMergeDecisions={onApplyMergeDecisions}
+          rolesBusy={aiRolesBusy}
+          rolesError={aiRolesError}
+          onRunRolesAi={runAiRoles}
+          onApplyRoleDecisions={(decisions) => onReviewResolved(rolePlan, decisions)}
+          onToggleMerge={onToggleMerge}
+          onSelectAll={onSelectAllMerges}
+          onReset={onResetMerges}
+          onApplySelection={onApplyMergeSelection}
+          onClose={() => setShowMergeReview(false)}
+        />
+      ) : null}
 
       <ResizeHandle label={t('resize')} />
     </div>

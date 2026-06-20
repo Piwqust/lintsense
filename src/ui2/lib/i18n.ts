@@ -237,6 +237,40 @@ const dict = {
 
   // resize (M7)
   resize: { en: 'Resize window', ru: 'Изменить размер окна' },
+
+  // AI merge review — dedicated page (M9)
+  aiBuildHint: {
+    en: 'The AI curates this draft for you: it picks the safe consolidations, resolves ambiguous roles, and pre-checks the boxes below. Adjust anything, then apply.',
+    ru: 'ИИ обрабатывает черновик за вас: выбирает безопасные объединения, разрешает неоднозначные роли и заранее отмечает пункты ниже. Измените что угодно и примените.',
+  },
+  mergeReviewTitle: { en: 'Merge review', ru: 'Проверка объединений' },
+  mergeReviewOpen: { en: 'Review merges', ru: 'Проверить объединения' },
+  mergeBack: { en: 'Back to system', ru: 'Назад к системе' },
+  mergeApplySelection: { en: 'Apply selection', ru: 'Применить выбор' },
+  mergeSummary: { en: 'AI curated {applied} of {total}', ru: 'ИИ выбрал {applied} из {total}' },
+  mergeSelectedCount: { en: '{n} selected', ru: 'выбрано: {n}' },
+  mergeSectionMerges: { en: 'Consolidations', ru: 'Объединения' },
+  mergeSectionRoles: { en: 'Ambiguous roles', ru: 'Неоднозначные роли' },
+  mergeBlockedTitle: { en: "Can't be merged ({n})", ru: 'Нельзя объединить ({n})' },
+  mergeNoneApplicable: {
+    en: 'No consolidations to review — the system is already compact.',
+    ru: 'Объединять нечего — система уже компактна.',
+  },
+  mergeRunAi: { en: 'Let AI decide', ru: 'Доверить ИИ' },
+  mergeRunningAi: { en: 'Curating…', ru: 'Обработка…' },
+  mergeCopyPrompt: { en: 'Copy AI merge prompt', ru: 'Скопировать промпт объединений' },
+  mergeAiApplied: { en: 'AI decided {n}', ru: 'ИИ решил: {n}' },
+  mergeConfidence: { en: '{pct}% confident', ru: 'уверенность {pct}%' },
+  mergeAiKeep: { en: 'AI: keep apart', ru: 'ИИ: оставить раздельно' },
+  mergeAiFold: { en: 'AI: consolidate', ru: 'ИИ: объединить' },
+  mergeSelectAll: { en: 'Select all', ru: 'Выбрать все' },
+  mergeReset: { en: 'Reset to default', ru: 'Сбросить' },
+  mergeRecommended: { en: 'recommended', ru: 'рекомендуется' },
+  mergeOptional: { en: 'optional', ru: 'опционально' },
+  mergeAutoNote: {
+    en: 'AI ran automatically with your provider key. Adjust any box, then apply.',
+    ru: 'ИИ запустился автоматически с вашим ключом. Измените любой пункт и примените.',
+  },
 } as const
 
 export type StringKey = keyof typeof dict

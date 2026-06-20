@@ -13,7 +13,11 @@
       "Bash(head -100 \"memory/Figma design-system plugin.md\")",
       "Bash(git checkout *)",
       "Bash(npm run *)",
-      "Bash(npm test *)"
+      "Bash(npm test *)",
+      "Bash(npx prettier *)",
+      "Bash(git -c color.ui=never diff src/ui.tsx)",
+      "Bash(grep -nA2 -B1 \"showGenerate && inventory\\\\|<Start\\\\|<Overview\\\\|onGenerate=\")",
+      "Bash(git add *)"
     ]
   }
 }
