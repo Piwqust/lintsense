@@ -10,6 +10,7 @@ import { parseSystem } from '../ai/parse'
 import { refineSystem } from '../ai/refine'
 import { buildSystemPrompt } from '../ai/prompt'
 import { CEREBRAS_MODELS, DEFAULT_CEREBRAS_MODEL, generateWithCerebras } from '../ai/cerebras'
+import { copyText } from '../util/clipboard'
 import type { V3Provider } from '../state/settings'
 
 interface ConsultPhaseProps {
@@ -33,7 +34,7 @@ export function ConsultPhase({ inventory, initialProvider, initialModel, onSyste
   const [apiKey, setApiKey] = useState('')
   const [model, setModel] = useState(() => (CEREBRAS_MODELS.includes(initialModel as never) ? initialModel : DEFAULT_CEREBRAS_MODEL))
   const [busy, setBusy] = useState(false)
-  const [copied, setCopied] = useState(false)
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
   const [showPrompt, setShowPrompt] = useState(false)
   const [errors, setErrors] = useState<string[]>([])
   const abortRef = useRef<AbortController | null>(null)
@@ -69,14 +70,16 @@ export function ConsultPhase({ inventory, initialProvider, initialModel, onSyste
   }
 
   const copyPrompt = async () => {
-    try {
-      await navigator.clipboard.writeText(prompt)
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1500)
-    } catch {
-      // Clipboard access can be blocked; reveal the prompt for manual copy.
-      setShowPrompt(true)
+    const ok = await copyText(prompt)
+    if (ok) {
+      setCopyState('copied')
+      window.setTimeout(() => setCopyState('idle'), 1500)
+      return
     }
+    // Both the async API and the iframe-safe fallback failed; reveal the prompt so
+    // the user can select and copy it by hand.
+    setCopyState('failed')
+    setShowPrompt(true)
   }
 
   const generate = async () => {
@@ -133,7 +136,13 @@ export function ConsultPhase({ inventory, initialProvider, initialModel, onSyste
         <div className="path">
           <div className="row">
             <button type="button" className="btn" onClick={copyPrompt} disabled={!prompt}>
-              {copied ? 'Copied' : prompt ? 'Copy prompt' : 'Preparing…'}
+              {copyState === 'copied'
+                ? 'Copied ✓'
+                : copyState === 'failed'
+                  ? 'Copy failed — shown below'
+                  : prompt
+                    ? 'Copy prompt'
+                    : 'Preparing…'}
             </button>
             <button type="button" className="link" onClick={() => setShowPrompt((value) => !value)}>
               {showPrompt ? 'Hide prompt' : 'Show prompt'}

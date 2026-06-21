@@ -15,6 +15,7 @@ import { validateTokenName } from '../src/core/validate'
 import { buildPrompt, parseSystem } from '../src/core/prompt'
 import { fingerprintSystem, replayMergeSuggestions } from '../src/core/merge'
 import { runV3ApplyChecks } from './v3-apply'
+import { runV3ClipboardChecks } from './v3-clipboard'
 import { runV3ConsultChecks } from './v3-consult'
 import { runV3DraftChecks } from './v3-draft'
 import { runV3ParseChecks } from './v3-parse'
@@ -72,6 +73,7 @@ const VALID_REPLY =
   // Async V3 runners.
   await runV3ConsultChecks(check)
   await runV3ApplyChecks(check)
+  await runV3ClipboardChecks(check)
 
   // --- kept-core smoke --------------------------------------------------------
   check('color: ΔE identical = 0', approx(deltaE2000('#2d6cdf', '#2d6cdf'), 0))
