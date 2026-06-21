@@ -186,6 +186,7 @@ export function App() {
           <GearIcon />
         </button>
       </header>
+      {!showSettings ? <Stepper phase={phase} /> : null}
       {scan.error && !showSettings ? (
         <div className="app__error" role="alert">
           {scan.error}
@@ -231,6 +232,31 @@ export function App() {
         )}
       </main>
     </div>
+  )
+}
+
+const PHASE_STEPS: { id: Phase; label: string }[] = [
+  { id: 'scan', label: 'Scan' },
+  { id: 'consult', label: 'Consult' },
+  { id: 'verdict', label: 'Review' },
+  { id: 'apply', label: 'Apply' },
+]
+
+/** A slim four-step indicator so the linear flow always shows where you are. */
+function Stepper({ phase }: { phase: Phase }) {
+  const current = PHASE_STEPS.findIndex((step) => step.id === phase)
+  return (
+    <nav className="stepper" aria-label="Progress">
+      {PHASE_STEPS.map((step, index) => {
+        const state = index < current ? 'done' : index === current ? 'active' : 'todo'
+        return (
+          <div key={step.id} className="stepper__step" data-state={state} aria-current={state === 'active' ? 'step' : undefined}>
+            <span className="stepper__dot">{state === 'done' ? '✓' : index + 1}</span>
+            <span className="stepper__label">{step.label}</span>
+          </div>
+        )
+      })}
+    </nav>
   )
 }
 

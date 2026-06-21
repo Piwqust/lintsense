@@ -107,6 +107,67 @@ body {
   color: var(--text);
 }
 
+/* Step indicator */
+.stepper {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.stepper__step {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.stepper__step:not(:last-child)::after {
+  content: '';
+  width: 14px;
+  height: 1px;
+  margin: 0 2px;
+  background: var(--border);
+}
+
+.stepper__dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.stepper__step[data-state='active'],
+.stepper__step[data-state='done'] {
+  color: var(--text);
+}
+
+.stepper__step[data-state='active'] .stepper__dot {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.stepper__step[data-state='done'] .stepper__dot {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+/* Hide the labels on the narrowest panel; the dots still carry the progress. */
+@media (max-width: 380px) {
+  .stepper__label {
+    display: none;
+  }
+}
+
 .app__error {
   margin: 12px;
   padding: 8px 12px;
@@ -187,16 +248,25 @@ body {
   font: inherit;
   font-weight: 550;
   cursor: pointer;
+  transition:
+    filter 0.12s ease,
+    transform 0.06s ease,
+    border-color 0.12s ease;
 }
 
 .btn--primary {
   border-color: transparent;
   background: var(--accent);
   color: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
 }
 
 .btn:hover:not(:disabled) {
   filter: brightness(1.05);
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(0.5px);
 }
 
 .btn:disabled {
@@ -418,7 +488,8 @@ body {
   width: 20px;
   height: 20px;
   border-radius: 5px;
-  border: 1px solid rgba(0, 0, 0, 0.12);
+  /* A neutral semi-transparent ring reads on both a light and a dark swatch. */
+  border: 1px solid rgba(127, 127, 127, 0.3);
 }
 
 .swatch__evidence {
@@ -783,7 +854,7 @@ body {
   width: 22px;
   height: 22px;
   border-radius: 5px;
-  border: 1px solid rgba(0, 0, 0, 0.12);
+  border: 1px solid rgba(127, 127, 127, 0.3);
 }
 
 /* Summary: type ramp preview */
