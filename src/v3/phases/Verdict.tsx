@@ -49,6 +49,15 @@ function clampSize(size: number): number {
   return Math.min(22, Math.max(12, size))
 }
 
+function InfoIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 11v5M12 8h.01" />
+    </svg>
+  )
+}
+
 export function VerdictPhase({ draft, inventory, preview, onChange, onBack, onApply }: VerdictPhaseProps) {
   const [tab, setTab] = useState<VerdictTab>('summary')
   const [editing, setEditing] = useState<string | null>(null)
@@ -103,6 +112,11 @@ export function VerdictPhase({ draft, inventory, preview, onChange, onBack, onAp
           {summary.modeCount > 1 ? ` · ${summary.modeCount} modes` : ''}
         </p>
       </div>
+
+      <p className="disclaimer">
+        <InfoIcon />
+        <span>AI-generated and strictly validated — review the colors, text, and merges below before you apply.</span>
+      </p>
 
       {system.colorPrimitives.length > 0 ? (
         <div className="vsection">
@@ -167,20 +181,22 @@ export function VerdictPhase({ draft, inventory, preview, onChange, onBack, onAp
       {system.colorPrimitives.length > 0 ? (
         <div className="vsection">
           <h2 className="vsection__title">Colors</h2>
-          <div className="swatches">
+          <ul className="tokenlist">
             {system.colorPrimitives.map((primitive) => {
               const evidence = colorEvidence(primitive.fromIds, rawColors)
               const note = evidenceText(evidence)
               return (
-                <div key={primitive.name} className="swatch" title={`${primitive.name} ${primitive.value}`}>
-                  <span className="swatch__chip" style={{ background: primitive.value }} aria-hidden="true" />
-                  <span className="swatch__name">{primitive.name}</span>
-                  <span className="swatch__value">{primitive.value}</span>
-                  {note ? <span className="swatch__evidence">{note}</span> : null}
-                </div>
+                <li key={primitive.name} className="tokenrow" title={`${primitive.name} ${primitive.value}`}>
+                  <span className="tokenrow__chip" style={{ background: primitive.value }} aria-hidden="true" />
+                  <span className="tokenrow__main">
+                    <span className="tokenrow__name">{primitive.name}</span>
+                    {note ? <span className="tokenrow__evidence">{note}</span> : null}
+                  </span>
+                  <span className="tokenrow__value">{primitive.value}</span>
+                </li>
               )
             })}
-          </div>
+          </ul>
         </div>
       ) : null}
 
@@ -284,43 +300,59 @@ export function VerdictPhase({ draft, inventory, preview, onChange, onBack, onAp
     </div>
   )
 
+  const landSummary =
+    preview.status === 'done' && preview.result ? (
+      <>
+        Rebinds <strong>{preview.result.rebindColors + preview.result.rebindText}</strong> uses
+      </>
+    ) : (
+      'Calculating reach…'
+    )
+
   return (
     <section className="phase">
-      <button type="button" className="link" onClick={onBack}>
-        Back
-      </button>
-      <h1 className="phase__title">Your design system</h1>
-      <p className="phase__lead">
-        {summary.colorTokens} colors, {summary.roleTokens} roles, {summary.textTokens} text styles,{' '}
-        {summary.modeCount === 1 ? 'single mode' : `${summary.modeCount} modes`}.
-      </p>
+      <div className="phase__scroll">
+        <h1 className="phase__title">Your design system</h1>
+        <p className="phase__lead">
+          {summary.colorTokens} colors, {summary.roleTokens} roles, {summary.textTokens} text styles,{' '}
+          {summary.modeCount === 1 ? 'single mode' : `${summary.modeCount} modes`}.
+        </p>
 
-      <div className="tabs" role="tablist" aria-label="Review sections">
-        {tabs.map((entry) => (
-          <button
-            key={entry.id}
-            type="button"
-            role="tab"
-            aria-selected={tab === entry.id}
-            className="tabs__btn"
-            data-active={tab === entry.id}
-            onClick={() => setTab(entry.id)}
-          >
-            {entry.label}
+        <div className="tabs" role="tablist" aria-label="Review sections">
+          {tabs.map((entry) => (
+            <button
+              key={entry.id}
+              type="button"
+              role="tab"
+              aria-selected={tab === entry.id}
+              className="tabs__btn"
+              data-active={tab === entry.id}
+              onClick={() => setTab(entry.id)}
+            >
+              {entry.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="tabpanel" role="tabpanel">
+          {tab === 'summary' ? renderSummary() : null}
+          {tab === 'colors' ? renderColors() : null}
+          {tab === 'text' ? renderText() : null}
+          {tab === 'merges' ? renderMerges() : null}
+        </div>
+      </div>
+
+      <footer className="actionbar">
+        <button type="button" className="btn btn--ghost" onClick={onBack}>
+          Back
+        </button>
+        <span className="actionbar__summary">{landSummary}</span>
+        <div className="actionbar__actions">
+          <button type="button" className="btn btn--primary" onClick={onApply}>
+            Apply
           </button>
-        ))}
-      </div>
-
-      <div className="tabpanel" role="tabpanel">
-        {tab === 'summary' ? renderSummary() : null}
-        {tab === 'colors' ? renderColors() : null}
-        {tab === 'text' ? renderText() : null}
-        {tab === 'merges' ? renderMerges() : null}
-      </div>
-
-      <button type="button" className="btn btn--primary" onClick={onApply}>
-        Apply this system
-      </button>
+        </div>
+      </footer>
     </section>
   )
 }

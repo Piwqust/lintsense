@@ -212,6 +212,7 @@ export function App() {
                 initialProvider={settings.provider}
                 initialModel={settings.model}
                 promptOptions={promptOptions}
+                refineOptions={{ snapSizes: settings.snapSizes, correctRoles: settings.correctRoles }}
                 onSystem={acceptSystem}
                 onBack={backToScan}
                 onPersist={updateSettings}

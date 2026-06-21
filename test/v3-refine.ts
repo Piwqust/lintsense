@@ -4,7 +4,7 @@
 // tidies values and ADDS reversible suggestions.
 
 import type { DesignSystem, Inventory } from '../src/shared/types'
-import { dropFullyTransparent, refineSystem, roundSizes } from '../src/v3/ai/refine'
+import { correctRoles, dropFullyTransparent, refineSystem, roundSizes, snapSizesToRamp, snapToRamp } from '../src/v3/ai/refine'
 
 function system(): DesignSystem {
   return {
@@ -95,5 +95,92 @@ export function runV3RefineChecks(check: (name: string, cond: boolean, detail?: 
   check(
     'v3 refine: nothing is folded — both near neutrals remain in the base',
     refined.colorPrimitives.some((p) => p.name === 'neutral/200') && refined.colorPrimitives.some((p) => p.name === 'neutral/150'),
+  )
+
+  // --- size snapping onto the Designer UI ramp -------------------------------
+  check('v3 refine: 15 snaps to 16', snapToRamp(15) === 16)
+  check('v3 refine: 17 snaps to 18', snapToRamp(17) === 18)
+  check('v3 refine: 19 snaps to 20', snapToRamp(19) === 20)
+  check('v3 refine: 21 snaps to 20', snapToRamp(21) === 20)
+  check('v3 refine: 30 snaps to 32', snapToRamp(30) === 32)
+  check('v3 refine: a fractional size snaps to a whole step', snapToRamp(10.4) === 10)
+  check('v3 refine: a very large size rounds to the nearest 8', snapToRamp(70) === 72)
+
+  // The size axis collapses when several keys snap to the same value, and tokens
+  // repoint to the surviving key (names untouched).
+  const base = system()
+  const snapped = snapSizesToRamp({
+    ...base,
+    fontSizes: [
+      { key: 'a', value: 15 },
+      { key: 'b', value: 16 },
+      { key: 'c', value: 30 },
+    ],
+    textTokens: [
+      { ...base.textTokens[0], name: 'body/a', sizeKey: 'a', fontSize: 15 },
+      { ...base.textTokens[0], name: 'body/b', sizeKey: 'b', fontSize: 16 },
+      { ...base.textTokens[0], name: 'heading/c', sizeKey: 'c', fontSize: 30 },
+    ],
+  })
+  check('v3 refine: keys that snap together collapse the size axis', snapped.fontSizes.length === 2)
+  check('v3 refine: a collapsed token repoints to the surviving key', snapped.textTokens.find((t) => t.name === 'body/b')?.sizeKey === 'a')
+  check(
+    'v3 refine: snapped tokens carry the ramp size',
+    snapped.textTokens.find((t) => t.name === 'body/a')?.fontSize === 16 &&
+      snapped.textTokens.find((t) => t.name === 'heading/c')?.fontSize === 32,
+  )
+
+  // --- conservative role correction (text <-> background) --------------------
+  const roleSystem: DesignSystem = {
+    colorPrimitives: [
+      { name: 'neutral/900', value: '#1a1a1a', fromIds: ['tx1', 'tx2'] },
+      { name: 'blue/500', value: '#2d6cdf', fromIds: ['bz1'] },
+    ],
+    semanticColors: [
+      { name: 'background/canvas', alias: 'neutral/900' }, // wrong: painted on text
+      { name: 'brand/primary', alias: 'blue/500' }, // a brand color used on a button bg
+    ],
+    fontFamilies: [],
+    fontWeights: [],
+    fontSizes: [],
+    textTokens: [],
+  }
+  const roleInventory: Inventory = {
+    meta: { pageName: 'Demo', nodesScanned: 3, scope: 'page' },
+    colors: [
+      { id: 'tx1', hex: '#1a1a1a', opacity: 1, usage: { fill: 0, stroke: 0, text: 9 }, samples: [], roles: ['text'] },
+      { id: 'tx2', hex: '#1a1a1a', opacity: 1, usage: { fill: 0, stroke: 0, text: 7 }, samples: [], roles: ['text'] },
+      { id: 'bz1', hex: '#2d6cdf', opacity: 1, usage: { fill: 5, stroke: 0, text: 0 }, samples: [], roles: ['background'] },
+    ],
+    type: [],
+  }
+  const corrected = correctRoles(roleSystem, roleInventory)
+  check(
+    'v3 refine: a text color named background is re-grouped to text',
+    corrected.semanticColors.some((s) => s.name.startsWith('text/')) &&
+      !corrected.semanticColors.some((s) => s.name === 'background/canvas'),
+  )
+  check(
+    'v3 refine: a brand role on a background-used color is left untouched',
+    corrected.semanticColors.some((s) => s.name === 'brand/primary'),
+  )
+  check(
+    'v3 refine: role correction is a no-op without placement evidence',
+    correctRoles(system(), inventory).semanticColors.some((s) => s.name === 'surface/subtle'),
+  )
+
+  // --- flags gate both passes ------------------------------------------------
+  const offRamp = (): DesignSystem => ({
+    ...base,
+    fontSizes: [{ key: 'md', value: 15 }],
+    textTokens: [{ ...base.textTokens[0], sizeKey: 'md', fontSize: 15 }],
+  })
+  check(
+    'v3 refine: snapSizes:false keeps off-ramp sizes',
+    refineSystem(offRamp(), inventory, { snapSizes: false, correctRoles: false }).textTokens[0].fontSize === 15,
+  )
+  check(
+    'v3 refine: snapSizes:true snaps them onto the ramp',
+    refineSystem(offRamp(), inventory, { snapSizes: true, correctRoles: false }).textTokens[0].fontSize === 16,
   )
 }

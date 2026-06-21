@@ -1,21 +1,80 @@
 // Deterministic clean-up applied to a validated AI system before the verdict.
-// The model (especially a smaller one) tends to leave three rough edges: it
-// echoes fractional scanned font sizes, it emits fully-transparent cruft, and it
-// under-proposes merges for near-identical colors. This layer fixes all three
-// WITHOUT ever folding anything itself: it tidies literal values and ADDS
-// reversible merge suggestions, so the base stays trustworthy and every change is
-// still the user's to accept in the verdict.
+// The model (especially a smaller one) tends to leave four rough edges: it echoes
+// fractional / off-scale font sizes, it mislabels a color's role (a text color
+// named "background"), it emits fully-transparent cruft, and it under-proposes
+// merges for near-identical colors. This layer is the EXPERT NET: it snaps sizes
+// onto a real ramp and corrects the hard role contradictions deterministically,
+// then ADDS reversible merge suggestions — it never folds anything itself, so the
+// base stays trustworthy and every merge is still the user's to accept.
 
 import { withLocalMergeSuggestions } from '../../core/heuristic'
 import type { DesignSystem, Inventory } from '../../shared/types'
+import { colorEvidence, colorIndex } from '../state/summary'
 
-/** Whole-number pixel sizes. The AI sometimes echoes a scanned fractional size
- *  (e.g. 10.4); the product wants integer Text Style sizes, with no decimals. */
+/** The Designer UI ramp: 2px steps through the body range, widening for display
+ *  sizes. Scanned sizes snap onto this so the system never carries off-scale
+ *  values like 15/17/19 sitting next to each other. */
+const SIZE_RAMP = [10, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 56, 64]
+
+/** Snap a pixel size onto the ramp (nearest step, ties round up). Past the top of
+ *  the ramp, round to the nearest 8px so very large display sizes stay clean too.
+ *  Always returns a whole number, so it also subsumes the old decimal rounding. */
+export function snapToRamp(px: number): number {
+  const max = SIZE_RAMP[SIZE_RAMP.length - 1]
+  if (px >= max) return Math.round(px / 8) * 8
+  let best = SIZE_RAMP[0]
+  let bestDist = Infinity
+  for (const step of SIZE_RAMP) {
+    const dist = Math.abs(step - px)
+    // Strict `<` keeps the first (lower) step; the tie clause prefers the higher
+    // step on an exact tie, so a half-step rounds up (15 -> 16, 30 -> 32).
+    if (dist < bestDist || (dist === bestDist && step > best)) {
+      best = step
+      bestDist = dist
+    }
+  }
+  return best
+}
+
+/** Whole-number pixel sizes only. Kept for the snap-off path: the AI sometimes
+ *  echoes a scanned fractional size (e.g. 10.4) and the product wants integer Text
+ *  Style sizes, with no decimals. */
 export function roundSizes(system: DesignSystem): DesignSystem {
   return {
     ...system,
     fontSizes: system.fontSizes.map((size) => ({ ...size, value: Math.round(size.value) })),
     textTokens: system.textTokens.map((token) => ({ ...token, fontSize: Math.round(token.fontSize) })),
+  }
+}
+
+/** Snap every size onto the ramp and COLLAPSE the size axis: when several keys snap
+ *  to the same value, keep one canonical key per value and repoint each text token
+ *  to it (dropping orphaned axis entries). This is what folds 15/16/17 into one
+ *  step. Token NAMES are untouched — tokens that become identical are offered as
+ *  reversible size merges by the suggestion pass, never auto-folded here. */
+export function snapSizesToRamp(system: DesignSystem): DesignSystem {
+  const canonByValue = new Map<number, string>() // snapped value -> canonical key
+  const remap = new Map<string, string>() // old key -> canonical key
+  const fontSizes: DesignSystem['fontSizes'] = []
+  for (const size of system.fontSizes) {
+    const snapped = snapToRamp(size.value)
+    const canonical = canonByValue.get(snapped)
+    if (canonical) {
+      remap.set(size.key, canonical)
+      continue
+    }
+    canonByValue.set(snapped, size.key)
+    remap.set(size.key, size.key)
+    fontSizes.push({ key: size.key, value: snapped })
+  }
+  return {
+    ...system,
+    fontSizes,
+    textTokens: system.textTokens.map((token) => ({
+      ...token,
+      sizeKey: remap.get(token.sizeKey) ?? token.sizeKey,
+      fontSize: snapToRamp(token.fontSize),
+    })),
   }
 }
 
@@ -38,11 +97,83 @@ export function dropFullyTransparent(system: DesignSystem): DesignSystem {
   }
 }
 
-/** Tidy a validated AI reply: integer sizes, no fully-transparent cruft, and
- *  merge suggestions enriched with the near-duplicate colors / sizes / roles the
- *  model may have missed (so the verdict can always offer to combine them). Only
- *  values are normalized and suggestions ADDED; nothing is folded here. */
-export function refineSystem(system: DesignSystem, inventory: Inventory): DesignSystem {
-  const tidied = dropFullyTransparent(roundSizes(system))
+// Role suffixes that are safe to carry across a structural re-group (e.g.
+// background/subtle -> text/subtle reads fine); anything else falls back to
+// "default" so we never produce an odd name like text/canvas.
+const GENERIC_SUFFIX = /^(default|muted|subtle|strong|inverse|on-[a-z0-9-]+)$/
+
+function uniqueRoleName(name: string, used: Set<string>): string {
+  if (!used.has(name)) {
+    used.add(name)
+    return name
+  }
+  let n = 2
+  while (used.has(`${name}-${n}`)) n++
+  const out = `${name}-${n}`
+  used.add(out)
+  return out
+}
+
+/** Conservative role correction. When a color is painted dominantly on TEXT it
+ *  must not be named a background/surface role, and a color painted dominantly on
+ *  a BACKGROUND/SURFACE must not be named a text role. Only these hard structural
+ *  contradictions are fixed (the exact bug: a text color called "background");
+ *  brand/feedback/accent/border/icon are the AI's semantic call and are left
+ *  alone. A no-op when there is no placement evidence, so a colors-only or
+ *  evidence-free system is untouched. References in suggestedMerges are remapped
+ *  so a renamed role never dangles. */
+export function correctRoles(system: DesignSystem, inventory: Inventory): DesignSystem {
+  const rawById = colorIndex(inventory)
+  const primByName = new Map(system.colorPrimitives.map((primitive) => [primitive.name, primitive]))
+  const used = new Set(system.semanticColors.map((role) => role.name))
+  const renames = new Map<string, string>()
+
+  const semanticColors = system.semanticColors.map((role) => {
+    const primitive = primByName.get(role.alias)
+    if (!primitive) return role
+    const dominant = colorEvidence(primitive.fromIds, rawById).roles[0]
+    if (!dominant) return role
+    const group = role.name.split('/')[0]
+    let target: string | null = null
+    if (dominant === 'text' && (group === 'background' || group === 'surface')) target = 'text'
+    else if ((dominant === 'background' || dominant === 'surface') && group === 'text') target = dominant
+    if (!target || target === group) return role
+
+    used.delete(role.name)
+    const suffix = role.name.split('/')[1] ?? 'default'
+    const next = uniqueRoleName(`${target}/${GENERIC_SUFFIX.test(suffix) ? suffix : 'default'}`, used)
+    renames.set(role.name, next)
+    return { ...role, name: next }
+  })
+
+  if (renames.size === 0) return system
+  // Keep any AI role-merge suggestion valid after a rename (size/color suggestions
+  // reference primitive/text names, which this pass never changes).
+  const suggestedMerges = system.suggestedMerges?.map((merge) =>
+    merge.kind === 'role'
+      ? { ...merge, from: merge.from.map((name) => renames.get(name) ?? name), into: renames.get(merge.into) ?? merge.into }
+      : merge,
+  )
+  return { ...system, semanticColors, ...(suggestedMerges ? { suggestedMerges } : {}) }
+}
+
+/** Options that gate the two opinionated passes (both default on). */
+export interface RefineOptions {
+  /** Snap font sizes onto the ramp and collapse the size axis. */
+  snapSizes?: boolean
+  /** Correct hard structural role contradictions (text vs background). */
+  correctRoles?: boolean
+}
+
+/** Tidy a validated AI reply into an expert-grade base: sizes on a clean ramp,
+ *  roles consistent with where each color sits, no fully-transparent cruft, and
+ *  merge suggestions enriched with the near-duplicates the model may have missed.
+ *  Only values/roles are normalized and suggestions ADDED; nothing is folded. */
+export function refineSystem(system: DesignSystem, inventory: Inventory, options?: RefineOptions): DesignSystem {
+  const snap = options?.snapSizes ?? true
+  const fixRoles = options?.correctRoles ?? true
+  let tidied = snap ? snapSizesToRamp(system) : roundSizes(system)
+  tidied = dropFullyTransparent(tidied)
+  if (fixRoles) tidied = correctRoles(tidied, inventory)
   return withLocalMergeSuggestions(tidied, inventory)
 }

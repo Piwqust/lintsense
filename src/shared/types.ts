@@ -48,6 +48,10 @@ export interface PluginSettings {
   neutralFamily?: string
   customRules?: string
   keyColors?: KeyColors
+  /** Snap font sizes onto a clean ramp during refinement (default on). */
+  snapSizes?: boolean
+  /** Correct contradictory color roles from placement during refinement (default on). */
+  correctRoles?: boolean
 }
 
 const NAMING_SCALES: readonly NamingScale[] = ['tailwind', 'numeric', 'radix']
@@ -93,6 +97,8 @@ export function sanitizePersistedSettings(value: unknown): Partial<PluginSetting
   if (typeof value.neutralFamily === 'string' && NEUTRAL_FAMILY_NAMES.includes(value.neutralFamily))
     clean.neutralFamily = value.neutralFamily
   if (typeof value.customRules === 'string') clean.customRules = value.customRules.slice(0, 1000)
+  if (typeof value.snapSizes === 'boolean') clean.snapSizes = value.snapSizes
+  if (typeof value.correctRoles === 'boolean') clean.correctRoles = value.correctRoles
   const keyColors = sanitizeKeyColors(value.keyColors)
   if (keyColors) clean.keyColors = keyColors
   return clean

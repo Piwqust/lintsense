@@ -144,6 +144,13 @@ const VALID_REPLY =
     'prompt: renders structural placement hints in a color row',
     /as:background/.test(placedPrompt) && /near:"Submit"/.test(placedPrompt),
   )
+  // The deterministic refine net snaps sizes and fixes text/background roles; the
+  // prompt now names the same ramp and the absolute role rule so the model aligns.
+  check('prompt: names the size ramp the system snaps onto', /12,14,16,18,20,24,28,32,40,48/.test(buildPrompt(inv, [])))
+  check(
+    'prompt: forbids naming a text color as background',
+    /a text\/\* role/.test(buildPrompt(inv, [])) && /NEVER background or surface/.test(buildPrompt(inv, [])),
+  )
 
   const normalized = normalizeSystem({
     colorPrimitives: [

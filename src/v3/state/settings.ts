@@ -27,6 +27,12 @@ export interface V3Settings {
   customRules: string
   /** Authoritative key colors that override the AI's role guesses. */
   keyColors: KeyColors
+  /** Snap font sizes onto the Designer UI ramp (12/14/16/18/20/24/28/32/40/48)
+   *  so the system never carries off-scale sizes like 15/17/19. */
+  snapSizes: boolean
+  /** Correct a color's semantic role from where it actually sits when the AI
+   *  mislabels it (a text color named "background", and the reverse). */
+  correctRoles: boolean
 }
 
 export const DEFAULT_V3_SETTINGS: V3Settings = {
@@ -40,6 +46,8 @@ export const DEFAULT_V3_SETTINGS: V3Settings = {
   neutralFamily: DEFAULT_NAMING.neutralFamily,
   customRules: '',
   keyColors: {},
+  snapSizes: true,
+  correctRoles: true,
 }
 
 const SCALES: Scale[] = ['tailwind', 'numeric', 'radix']
@@ -64,6 +72,8 @@ export function migrateSettings(persisted: Partial<PluginSettings> | null | unde
     neutralFamily: isNeutralFamily(persisted.neutralFamily) ? persisted.neutralFamily : DEFAULT_V3_SETTINGS.neutralFamily,
     customRules: typeof persisted.customRules === 'string' ? persisted.customRules.slice(0, 1000) : '',
     keyColors: sanitizeKeyColors(persisted.keyColors),
+    snapSizes: typeof persisted.snapSizes === 'boolean' ? persisted.snapSizes : DEFAULT_V3_SETTINGS.snapSizes,
+    correctRoles: typeof persisted.correctRoles === 'boolean' ? persisted.correctRoles : DEFAULT_V3_SETTINGS.correctRoles,
   }
 }
 
@@ -91,5 +101,7 @@ export function toPluginSettings(settings: V3Settings): PluginSettings {
     neutralFamily: settings.neutralFamily,
     customRules: settings.customRules.trim() || undefined,
     keyColors: Object.keys(settings.keyColors).length ? settings.keyColors : undefined,
+    snapSizes: settings.snapSizes,
+    correctRoles: settings.correctRoles,
   }
 }

@@ -20,6 +20,7 @@ export function runV3SettingsChecks(check: (name: string, cond: boolean, detail?
   const d = migrateSettings(null)
   check('v3 settings: defaults to tailwind / neutral', d.scale === 'tailwind' && d.neutralFamily === DEFAULT_V3_SETTINGS.neutralFamily)
   check('v3 settings: defaults to empty rules + key colors', d.customRules === '' && Object.keys(d.keyColors).length === 0)
+  check('v3 settings: cleanup toggles default on', d.snapSizes === true && d.correctRoles === true)
 
   // A full, valid stored object round-trips through sanitize + migrate.
   const clean = sanitizePersistedSettings({
@@ -32,12 +33,15 @@ export function runV3SettingsChecks(check: (name: string, cond: boolean, detail?
     neutralFamily: 'slate',
     customRules: 'Keep names short.',
     keyColors: { brand: '#2D6CDF', background: '#FFFFFF', text: '#111111' },
+    snapSizes: false,
+    correctRoles: false,
   })!
   const m = migrateSettings(clean)
   check('v3 settings: migrates the live model', m.provider === 'cerebras' && m.model === 'gpt-5.5')
   check('v3 settings: migrates scale + neutral family', m.scale === 'radix' && m.neutralFamily === 'slate')
   check('v3 settings: migrates theme + rebind', m.theme === 'dark' && m.rebindLayers === false)
   check('v3 settings: migrates valid key colors', m.keyColors.brand === '#2D6CDF' && m.keyColors.text === '#111111')
+  check('v3 settings: migrates the cleanup toggles', m.snapSizes === false && m.correctRoles === false)
 
   // Invalid values are rejected at the sanitize boundary (never reach the UI).
   const dirty = sanitizePersistedSettings({
@@ -57,6 +61,7 @@ export function runV3SettingsChecks(check: (name: string, cond: boolean, detail?
   check('v3 settings: projects the model under cerebras', back.models.cerebras === 'gpt-5.5')
   check('v3 settings: projects scale/neutral/theme', back.scale === 'radix' && back.neutralFamily === 'slate' && back.theme === 'dark')
   check('v3 settings: projects key colors', !!back.keyColors && back.keyColors.brand === '#2D6CDF')
+  check('v3 settings: projects the cleanup toggles', back.snapSizes === false && back.correctRoles === false)
 
   // The knobs actually reach the model: scale vocabulary, neutral family, the free
   // text rule, and the authoritative key-color line all appear in the prompt.
