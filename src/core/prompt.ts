@@ -239,6 +239,18 @@ function validate(data: unknown): ParseResult {
     if (!sizeByKey.has(String(t.sizeKey))) errors.push(`textTokens[${i}].sizeKey "${t.sizeKey}" is undefined.`)
   })
 
+  // A suggestedMerges entry may carry a confidence in [0, 1] (the V3 prompt asks
+  // for one). It is optional, but a present-but-malformed value is a red flag in
+  // the model's output, so reject it rather than silently dropping it. Replies
+  // that omit confidence entirely are unaffected (the manager prompt never asks).
+  asArray(obj.suggestedMerges).forEach((m, i) => {
+    if (
+      m.confidence !== undefined &&
+      (typeof m.confidence !== 'number' || !Number.isFinite(m.confidence) || m.confidence < 0 || m.confidence > 1)
+    )
+      errors.push(`suggestedMerges[${i}].confidence must be a number in [0, 1].`)
+  })
+
   if (errors.length) return { ok: false, errors }
 
   const resolvedText: TextToken[] = textTokens.map((t) => ({
@@ -319,6 +331,12 @@ function parseSuggestions(raw: unknown, system: DesignSystem): MergeSuggestion[]
         const destination = system.semanticColors.find((role) => role.name === into)!
         return source.alias === destination.alias && (source.darkAlias ?? source.alias) === (destination.darkAlias ?? destination.alias)
       })
+    // Confidence is validated upstream (any malformed value already rejected the
+    // whole reply); here we only carry a valid one through to the verdict.
+    const confidence =
+      typeof entry.confidence === 'number' && Number.isFinite(entry.confidence) && entry.confidence >= 0 && entry.confidence <= 1
+        ? entry.confidence
+        : undefined
     out.push({
       id: `s${out.length}`,
       kind,
@@ -330,6 +348,7 @@ function parseSuggestions(raw: unknown, system: DesignSystem): MergeSuggestion[]
           : `Consolidate ${from.join(', ')} into ${into}.`,
       tier: exactRedundantRole && entry.tier === 'recommended' ? 'recommended' : 'optional',
       defaultSelected: exactRedundantRole && entry.tier === 'recommended',
+      ...(confidence !== undefined ? { confidence } : {}),
     })
   }
   return out

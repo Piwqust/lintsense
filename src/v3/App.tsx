@@ -7,6 +7,8 @@ import type { DesignSystem, ScanScope } from '../shared/types'
 import { onPluginMessage, post } from './messaging'
 import { DEFAULT_V3_SETTINGS, migrateSettings, type V3Settings } from './state/settings'
 import { beginScan, cancelScan, initialScanState, isEmptyInventory, reduceScanMessage, type ScanState } from './state/scan'
+import { effectiveSystem, initDraft, type DraftState } from './state/draft'
+import { initialPreviewState, reducePreviewMessage, type PreviewState } from './state/preview'
 import { ScanPhase } from './phases/Scan'
 import { ConsultPhase } from './phases/Consult'
 import { VerdictPhase } from './phases/Verdict'
@@ -18,14 +20,19 @@ export function App() {
   const [phase, setPhase] = useState<Phase>('scan')
   const [settings, setSettings] = useState<V3Settings>(DEFAULT_V3_SETTINGS)
   const [scan, setScan] = useState<ScanState>(initialScanState)
-  // The validated draft produced by Consult. Always a strictly parsed system,
-  // never the raw AI reply, so every later phase works from trusted data.
-  const [draft, setDraft] = useState<DesignSystem | null>(null)
+  // The validated draft produced by Consult, wrapped in its reversible-overlay
+  // state. The base is always a strictly parsed system (never the raw AI reply),
+  // so every later phase works from trusted data.
+  const [draft, setDraft] = useState<DraftState | null>(null)
+  const [preview, setPreview] = useState<PreviewState>(initialPreviewState)
   const [selectionCount, setSelectionCount] = useState<number | null>(null)
   // Mirror the latest scan state so the imperative scan/cancel handlers can read
   // the current generation without going stale in a closure.
   const scanRef = useRef(scan)
   scanRef.current = scan
+  // Monotonic preview nonce: the latest request's nonce is the only one whose
+  // result the reducer will accept (stale-preview guard).
+  const previewNonce = useRef(0)
 
   useEffect(() => {
     const off = onPluginMessage((message) => {
@@ -35,6 +42,10 @@ export function App() {
       }
       if (message.type === 'selection-count') {
         setSelectionCount(message.count)
+        return
+      }
+      if (message.type === 'preview-result') {
+        setPreview((prev) => reducePreviewMessage(prev, message))
         return
       }
       setScan((prev) => reduceScanMessage(prev, message))
@@ -52,6 +63,22 @@ export function App() {
     }
   }, [scan.status, scan.inventory])
 
+  // Request a nonce-tagged preview whenever the effective draft changes on the
+  // verdict (entry, a merge toggle, a role rename). Only the latest nonce's result
+  // is accepted, so a preview for a superseded draft can never overwrite the counts.
+  useEffect(() => {
+    if (phase !== 'verdict' || !draft) return
+    const nonce = previewNonce.current + 1
+    previewNonce.current = nonce
+    setPreview({ status: 'loading', nonce, result: null })
+    post({
+      type: 'preview',
+      system: effectiveSystem(draft),
+      options: { hidePrimitives: false, rebindLayers: settings.rebindLayers },
+      nonce,
+    })
+  }, [phase, draft, settings.rebindLayers])
+
   const startScan = (scope: ScanScope) => {
     const next = beginScan(scanRef.current)
     setScan(next)
@@ -66,12 +93,13 @@ export function App() {
   const backToScan = () => {
     setScan((prev) => ({ ...initialScanState, generation: prev.generation }))
     setDraft(null)
+    setPreview(initialPreviewState)
     setPhase('scan')
   }
 
-  // Consult hands up a validated system; hold it and move to the verdict.
+  // Consult hands up a validated system; seed the reversible draft and move on.
   const acceptSystem = (system: DesignSystem) => {
-    setDraft(system)
+    setDraft(initDraft(system))
     setPhase('verdict')
   }
 
@@ -98,7 +126,15 @@ export function App() {
             onBack={backToScan}
           />
         ) : null}
-        {phase === 'verdict' ? <VerdictPhase draft={draft} onBack={() => setPhase('consult')} /> : null}
+        {phase === 'verdict' && draft ? (
+          <VerdictPhase
+            draft={draft}
+            preview={preview}
+            onChange={setDraft}
+            onBack={() => setPhase('consult')}
+            onApply={() => setPhase('apply')}
+          />
+        ) : null}
         {phase === 'apply' ? <ApplyPhase /> : null}
       </main>
     </div>

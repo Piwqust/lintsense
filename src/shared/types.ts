@@ -567,6 +567,10 @@ export interface MergeSuggestion {
   tier: 'recommended' | 'optional'
   /** Safe local typography consolidations and exact redundant roles may start selected. */
   defaultSelected?: boolean
+  /** AI's self-reported certainty in [0, 1]. Attached only when the reply provides
+   *  a valid value; the V3 verdict surfaces it and derives a label from `tier`
+   *  when it is absent. A present-but-malformed confidence is rejected at parse. */
+  confidence?: number
 }
 
 export type MergeConflictCode =

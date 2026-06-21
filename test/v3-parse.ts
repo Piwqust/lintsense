@@ -27,4 +27,15 @@ export function runV3ParseChecks(check: (name: string, cond: boolean, detail?: s
       '{"colorPrimitives":[{"name":"My Color","value":"#2d6cdf"}],"semanticColors":[],"fontFamilies":[],"fontWeights":[],"fontSizes":[],"textTokens":[]}',
     ).ok,
   )
+
+  // M3: every merge carries a confidence in [0, 1] for the verdict.
+  const withConfidence = parseSystem(
+    '{"colorPrimitives":[{"name":"blue/500","value":"#2d6cdf","fromIds":["c0"]},{"name":"blue/600","value":"#1d4ed8","fromIds":["c1"]}],"semanticColors":[{"name":"brand/primary","alias":"blue/500"}],"fontFamilies":[],"fontWeights":[],"fontSizes":[],"textTokens":[],"suggestedMerges":[{"kind":"color","from":["blue/600"],"into":"blue/500","rationale":"Both are the brand blue.","tier":"optional","confidence":0.82}]}',
+  )
+  check('v3 parse: attaches a valid merge confidence', withConfidence.ok && withConfidence.system.suggestedMerges?.[0].confidence === 0.82)
+  const badConfidence =
+    '{"colorPrimitives":[{"name":"blue/500","value":"#2d6cdf","fromIds":["c0"]},{"name":"blue/600","value":"#1d4ed8","fromIds":["c1"]}],"semanticColors":[{"name":"brand/primary","alias":"blue/500"}],"fontFamilies":[],"fontWeights":[],"fontSizes":[],"textTokens":[],"suggestedMerges":[{"kind":"color","from":["blue/600"],"into":"blue/500","rationale":"x","tier":"optional","confidence":CONF}]}'
+  check('v3 parse: rejects a confidence above 1', !parseSystem(badConfidence.replace('CONF', '1.5')).ok)
+  check('v3 parse: rejects a non-numeric confidence', !parseSystem(badConfidence.replace('CONF', '"high"')).ok)
+  check('v3 parse: a merge with no confidence is still accepted', parseSystem(badConfidence.replace(',"confidence":CONF', '')).ok)
 }

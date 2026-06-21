@@ -67,7 +67,9 @@ import {
   type SnapshotStorage,
 } from '../src/core/snapshot'
 import { runV3ConsultChecks } from './v3-consult'
+import { runV3DraftChecks } from './v3-draft'
 import { runV3ParseChecks } from './v3-parse'
+import { runV3PreviewChecks } from './v3-preview'
 import { runV3ScanChecks } from './v3-scan'
 import { estimateDocumentBindingImpact } from '../src/sandbox/apply'
 import type { PluginToUI, UIToPlugin } from '../src/shared/messages'
@@ -93,6 +95,8 @@ function approx(a: number, b: number, eps = 0.01) {
 
 runV3ParseChecks(check)
 runV3ScanChecks(check)
+runV3DraftChecks(check)
+runV3PreviewChecks(check)
 
 // --- color math ---
 check('ΔE identical = 0', approx(deltaE2000('#2d6cdf', '#2d6cdf'), 0))
