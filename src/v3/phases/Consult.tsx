@@ -3,8 +3,9 @@
 // bundled loopback relay). Both run the model reply through the shared parser, so
 // a verdict is only ever built from a strictly validated DesignSystem.
 
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { DesignSystem, Inventory } from '../../shared/types'
+import { clusterAll } from '../../core/cluster'
 import { parseSystem } from '../ai/parse'
 import { refineSystem } from '../ai/refine'
 import { buildSystemPrompt } from '../ai/prompt'
@@ -36,8 +37,23 @@ export function ConsultPhase({ inventory, initialProvider, initialModel, onSyste
   const [showPrompt, setShowPrompt] = useState(false)
   const [errors, setErrors] = useState<string[]>([])
   const abortRef = useRef<AbortController | null>(null)
+  // The prompt is built with ΔE clustering hints, so it is computed async after a
+  // scan. Until it is ready, the build/copy actions are disabled.
+  const [prompt, setPrompt] = useState('')
 
-  const prompt = useMemo(() => (inventory ? buildSystemPrompt(inventory) : ''), [inventory])
+  useEffect(() => {
+    if (!inventory) {
+      setPrompt('')
+      return
+    }
+    let alive = true
+    clusterAll(inventory).then((clusters) => {
+      if (alive) setPrompt(buildSystemPrompt(inventory, clusters))
+    })
+    return () => {
+      alive = false
+    }
+  }, [inventory])
 
   // The one door from untrusted model text to a verdict: strictly parse, then
   // deterministically tidy (integer sizes, drop fully-transparent cruft, and
@@ -64,7 +80,7 @@ export function ConsultPhase({ inventory, initialProvider, initialModel, onSyste
   }
 
   const generate = async () => {
-    if (!inventory || busy) return
+    if (!inventory || busy || !prompt) return
     setErrors([])
     setBusy(true)
     const controller = new AbortController()
@@ -116,8 +132,8 @@ export function ConsultPhase({ inventory, initialProvider, initialModel, onSyste
       {provider === 'copy-paste' ? (
         <div className="path">
           <div className="row">
-            <button type="button" className="btn" onClick={copyPrompt} disabled={!inventory}>
-              {copied ? 'Copied' : 'Copy prompt'}
+            <button type="button" className="btn" onClick={copyPrompt} disabled={!prompt}>
+              {copied ? 'Copied' : prompt ? 'Copy prompt' : 'Preparing…'}
             </button>
             <button type="button" className="link" onClick={() => setShowPrompt((value) => !value)}>
               {showPrompt ? 'Hide prompt' : 'Show prompt'}
@@ -174,7 +190,7 @@ export function ConsultPhase({ inventory, initialProvider, initialModel, onSyste
               </button>
             </div>
           ) : (
-            <button type="button" className="btn btn--primary" onClick={generate} disabled={!apiKey.trim() || !inventory}>
+            <button type="button" className="btn btn--primary" onClick={generate} disabled={!apiKey.trim() || !inventory || !prompt}>
               Generate the system
             </button>
           )}

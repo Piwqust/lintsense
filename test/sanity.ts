@@ -99,6 +99,12 @@ const VALID_REPLY =
 
   check('prompt: parseSystem accepts a complete valid reply', parseSystem(VALID_REPLY).ok)
   check('prompt: buildPrompt produces a non-trivial prompt', buildPrompt(inv, []).length > 100)
+  // Guard the V3 philosophy: the prompt must instruct consolidation, not the
+  // manager-era "preserve every distinct value" that caused token sprawl.
+  check(
+    'prompt: instructs consolidation, not preservation',
+    /CONSOLIDATE/.test(buildPrompt(inv, [])) && !/Preserve every distinct/.test(buildPrompt(inv, [])),
+  )
 
   const normalized = normalizeSystem({
     colorPrimitives: [
