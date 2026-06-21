@@ -52,6 +52,9 @@ const FILLABLE_SURFACE = /^(FRAME|COMPONENT|COMPONENT_SET|INSTANCE|GROUP|SECTION
 export function structuralColorRole(f: ColorPlacementFacts): StructuralRole {
   if (f.paintRole === 'stroke') return 'border'
   if (f.paintRole === 'text') return 'text'
+  // A gradient fill falls through to the geometry checks on purpose: a gradient
+  // hero IS a background and a gradient icon IS an icon, so it is role-tagged by
+  // where it sits (unlike brand/usage scoring, which excludes gradient stops).
   if (ICON_TYPES.test(f.nodeType) && !f.container) return 'icon'
   if ((f.topLevel || f.bigArea) && FILLABLE_SURFACE.test(f.nodeType)) return 'background'
   if (f.container && SURFACE_TYPES.test(f.nodeType)) return 'surface'

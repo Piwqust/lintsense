@@ -21,8 +21,10 @@ interface ConsultPhaseProps {
   promptOptions?: SystemPromptOptions
   onSystem: (system: DesignSystem) => void
   onBack: () => void
-  /** Persist a provider/model change so it survives the next session. */
-  onProviderModelChange?: (provider: V3Provider, model: string) => void
+  /** Persist a provider and/or model change so it survives the next session. The
+   *  two are persisted independently, so switching provider never writes a model
+   *  the user did not choose. */
+  onPersist?: (patch: { provider?: V3Provider; model?: string }) => void
 }
 
 const PROVIDERS: { id: V3Provider; label: string }[] = [
@@ -30,15 +32,7 @@ const PROVIDERS: { id: V3Provider; label: string }[] = [
   { id: 'cerebras', label: 'Cerebras' },
 ]
 
-export function ConsultPhase({
-  inventory,
-  initialProvider,
-  initialModel,
-  promptOptions,
-  onSystem,
-  onBack,
-  onProviderModelChange,
-}: ConsultPhaseProps) {
+export function ConsultPhase({ inventory, initialProvider, initialModel, promptOptions, onSystem, onBack, onPersist }: ConsultPhaseProps) {
   const [provider, setProvider] = useState<V3Provider>(initialProvider)
   const [pasted, setPasted] = useState('')
   // The API key lives only here, in component memory. It is never posted to the
@@ -145,7 +139,7 @@ export function ConsultPhase({
             onClick={() => {
               setProvider(option.id)
               setErrors([])
-              onProviderModelChange?.(option.id, model)
+              onPersist?.({ provider: option.id })
             }}
           >
             {option.label}
@@ -206,7 +200,7 @@ export function ConsultPhase({
               value={model}
               onChange={(event) => {
                 setModel(event.target.value)
-                onProviderModelChange?.(provider, event.target.value)
+                onPersist?.({ model: event.target.value })
               }}
               disabled={busy}
             >

@@ -776,6 +776,13 @@ body {
   cursor: pointer;
 }
 
+/* "Not set" reads as a faded, dashed swatch so the default grey isn't mistaken
+   for a chosen color. */
+.keycolor__swatch[data-unset='true'] {
+  border-style: dashed;
+  opacity: 0.4;
+}
+
 .keycolor__label {
   flex: 1;
 }

@@ -214,7 +214,7 @@ export function App() {
                 promptOptions={promptOptions}
                 onSystem={acceptSystem}
                 onBack={backToScan}
-                onProviderModelChange={(provider, model) => updateSettings({ provider, model })}
+                onPersist={updateSettings}
               />
             ) : null}
             {phase === 'verdict' && draft ? (

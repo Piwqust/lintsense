@@ -98,6 +98,7 @@ export function SettingsPanel({ settings, onChange, onClose }: SettingsPanelProp
                 <input
                   type="color"
                   className="keycolor__swatch"
+                  data-unset={value === undefined}
                   value={value ?? '#888888'}
                   aria-label={`${field.label} key color`}
                   onChange={(event) => onChange({ keyColors: { ...settings.keyColors, [field.id]: event.target.value } })}

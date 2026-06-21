@@ -144,8 +144,12 @@ function nearbyLabel(node: BaseNode): string {
     }
     const parent = node.parent
     if (parent && 'children' in parent) {
-      for (const sib of (parent as ChildrenMixin).children) {
+      // Bound the sibling fan-out too (a parent can have thousands of children).
+      const siblings = (parent as ChildrenMixin).children
+      for (let i = 0, seen = 0; i < siblings.length && seen < 32; i++) {
+        const sib = siblings[i]
         if (sib === node) continue
+        seen++
         const text = textOf(sib)
         if (text) return text
       }
@@ -450,6 +454,8 @@ export async function extractInventory(
   for (const color of colors) {
     const ranked = rankTags(color.roles ?? [], 2)
     color.roles = ranked.length ? ranked : undefined
+    // nearText needs no ranking — it is already deduped and capped at 2 at push
+    // time; just collapse the empty case back to undefined (optional shape).
     if (color.nearText && color.nearText.length === 0) color.nearText = undefined
   }
   for (const token of type) {
