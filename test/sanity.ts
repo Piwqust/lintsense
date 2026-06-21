@@ -19,6 +19,7 @@ import { runV3ConsultChecks } from './v3-consult'
 import { runV3DraftChecks } from './v3-draft'
 import { runV3ParseChecks } from './v3-parse'
 import { runV3PreviewChecks } from './v3-preview'
+import { runV3RefineChecks } from './v3-refine'
 import { runV3ScanChecks } from './v3-scan'
 import type { Inventory } from '../src/shared/types'
 
@@ -37,6 +38,7 @@ runV3ParseChecks(check)
 runV3ScanChecks(check)
 runV3DraftChecks(check)
 runV3PreviewChecks(check)
+runV3RefineChecks(check)
 
 // A small fixture for the kept-core smoke checks below.
 const inv: Inventory = {

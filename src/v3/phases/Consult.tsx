@@ -6,6 +6,7 @@
 import { useMemo, useRef, useState } from 'react'
 import type { DesignSystem, Inventory } from '../../shared/types'
 import { parseSystem } from '../ai/parse'
+import { refineSystem } from '../ai/refine'
 import { buildSystemPrompt } from '../ai/prompt'
 import { CEREBRAS_MODELS, DEFAULT_CEREBRAS_MODEL, generateWithCerebras } from '../ai/cerebras'
 import type { V3Provider } from '../state/settings'
@@ -38,12 +39,14 @@ export function ConsultPhase({ inventory, initialProvider, initialModel, onSyste
 
   const prompt = useMemo(() => (inventory ? buildSystemPrompt(inventory) : ''), [inventory])
 
-  // The one door from untrusted model text to a verdict.
+  // The one door from untrusted model text to a verdict: strictly parse, then
+  // deterministically tidy (integer sizes, drop fully-transparent cruft, and
+  // enrich merge suggestions with near-duplicates the model may have missed).
   const accept = (text: string) => {
     const result = parseSystem(text)
     if (result.ok) {
       setErrors([])
-      onSystem(result.system)
+      onSystem(inventory ? refineSystem(result.system, inventory) : result.system)
     } else {
       setErrors(result.errors)
     }
