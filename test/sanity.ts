@@ -105,6 +105,10 @@ const VALID_REPLY =
     'prompt: instructs consolidation, not preservation',
     /CONSOLIDATE/.test(buildPrompt(inv, [])) && !/Preserve every distinct/.test(buildPrompt(inv, [])),
   )
+  check(
+    'prompt: instructs a small shared opacity scale, not one token per opacity',
+    /opacity scale/i.test(buildPrompt(inv, [])) && !/emit BOTH as separate primitives/.test(buildPrompt(inv, [])),
+  )
 
   const normalized = normalizeSystem({
     colorPrimitives: [
