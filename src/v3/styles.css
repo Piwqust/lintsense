@@ -18,8 +18,10 @@
   font-size: 13px;
 }
 
+/* Dark palette: applied for the OS preference (unless the user forced light) and
+   for an explicit data-theme='dark'. The two selectors share one value block. */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme='light']) {
     --bg: #15171a;
     --surface: #1d2024;
     --text: #e8eaed;
@@ -29,6 +31,17 @@
     --danger-bg: #2a1a1a;
     --danger-text: #f3b4b4;
   }
+}
+
+:root[data-theme='dark'] {
+  --bg: #15171a;
+  --surface: #1d2024;
+  --text: #e8eaed;
+  --muted: #9aa3ad;
+  --border: #2a2e34;
+  --accent: #6c8cff;
+  --danger-bg: #2a1a1a;
+  --danger-text: #f3b4b4;
 }
 
 * {
@@ -63,6 +76,7 @@ body {
 .app__bar {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   height: 44px;
   padding: 0 12px;
   border-bottom: 1px solid var(--border);
@@ -71,6 +85,26 @@ body {
 .app__brand {
   font-weight: 600;
   letter-spacing: -0.01em;
+}
+
+.app__gear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  margin-right: -4px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.app__gear:hover,
+.app__gear[aria-pressed='true'] {
+  background: var(--surface);
+  color: var(--text);
 }
 
 .app__error {
@@ -581,4 +615,50 @@ body {
   to {
     transform: rotate(360deg);
   }
+}
+
+/* Settings */
+.settings {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.settings__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.setting {
+  display: grid;
+  gap: 6px;
+}
+
+.setting__label {
+  font-weight: 550;
+}
+
+.setting__hint {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.setting--row {
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 12px;
+}
+
+.setting__text {
+  display: grid;
+  gap: 2px;
+}
+
+.textarea--rules {
+  min-height: 72px;
+  font-family: inherit;
+  font-size: 13px;
 }

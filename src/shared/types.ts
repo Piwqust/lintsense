@@ -30,6 +30,10 @@ const PROVIDERS: readonly Provider[] = [
   'local',
 ]
 
+/** Color-step naming scale. Mirrors core/naming's `Scale` structurally so the two
+ *  are assignable without this leaf module importing core. */
+export type NamingScale = 'tailwind' | 'numeric' | 'radix'
+
 /** Persisted plugin settings. The V3 surface persists only these non-secret
  *  fields; credentials are intentionally not part of this contract. */
 export interface PluginSettings {
@@ -37,7 +41,17 @@ export interface PluginSettings {
   models: Partial<Record<LiveProvider, string>>
   locale: 'en' | 'ru'
   rebindLayers: boolean
+  /** Explicit UI theme; absent/'system' follows the OS preference. */
+  theme?: 'system' | 'light' | 'dark'
+  /** Naming knobs threaded into the AI prompt (all optional, validated on read). */
+  scale?: NamingScale
+  neutralFamily?: string
+  customRules?: string
+  keyColors?: KeyColors
 }
+
+const NAMING_SCALES: readonly NamingScale[] = ['tailwind', 'numeric', 'radix']
+const NEUTRAL_FAMILY_NAMES: readonly string[] = ['neutral', 'gray', 'slate', 'zinc', 'stone']
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
@@ -73,7 +87,26 @@ export function sanitizePersistedSettings(value: unknown): Partial<PluginSetting
 
   if (value.locale === 'en' || value.locale === 'ru') clean.locale = value.locale
   if (typeof value.rebindLayers === 'boolean') clean.rebindLayers = value.rebindLayers
+
+  if (value.theme === 'system' || value.theme === 'light' || value.theme === 'dark') clean.theme = value.theme
+  if (typeof value.scale === 'string' && NAMING_SCALES.includes(value.scale as NamingScale)) clean.scale = value.scale as NamingScale
+  if (typeof value.neutralFamily === 'string' && NEUTRAL_FAMILY_NAMES.includes(value.neutralFamily))
+    clean.neutralFamily = value.neutralFamily
+  if (typeof value.customRules === 'string') clean.customRules = value.customRules.slice(0, 1000)
+  const keyColors = sanitizeKeyColors(value.keyColors)
+  if (keyColors) clean.keyColors = keyColors
   return clean
+}
+
+/** Keep only well-formed #rrggbb entries from a stored keyColors object. */
+function sanitizeKeyColors(value: unknown): KeyColors | null {
+  if (!isRecord(value)) return null
+  const hex = (v: unknown) => (typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v) ? v : undefined)
+  const out: KeyColors = {}
+  if (hex(value.brand)) out.brand = value.brand as string
+  if (hex(value.background)) out.background = value.background as string
+  if (hex(value.text)) out.text = value.text as string
+  return Object.keys(out).length ? out : null
 }
 
 /** Figma line-height: a pixel/percent value, or AUTO. */

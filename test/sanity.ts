@@ -23,6 +23,7 @@ import { runV3PlacementChecks } from './v3-placement'
 import { runV3PreviewChecks } from './v3-preview'
 import { runV3RefineChecks } from './v3-refine'
 import { runV3ScanChecks } from './v3-scan'
+import { runV3SettingsChecks } from './v3-settings'
 import type { Inventory } from '../src/shared/types'
 
 let failed = 0
@@ -42,6 +43,7 @@ runV3DraftChecks(check)
 runV3PreviewChecks(check)
 runV3RefineChecks(check)
 runV3PlacementChecks(check)
+runV3SettingsChecks(check)
 
 // A small fixture for the kept-core smoke checks below.
 const inv: Inventory = {

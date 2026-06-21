@@ -3,12 +3,12 @@
 // bundled loopback relay). Both run the model reply through the shared parser, so
 // a verdict is only ever built from a strictly validated DesignSystem.
 
-import { useEffect, useRef, useState } from 'react'
-import type { DesignSystem, Inventory } from '../../shared/types'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { DesignSystem, Inventory, MergeGroup } from '../../shared/types'
 import { clusterAll } from '../../core/cluster'
 import { parseSystem } from '../ai/parse'
 import { refineSystem } from '../ai/refine'
-import { buildSystemPrompt } from '../ai/prompt'
+import { buildSystemPrompt, type SystemPromptOptions } from '../ai/prompt'
 import { CEREBRAS_MODELS, DEFAULT_CEREBRAS_MODEL, generateWithCerebras } from '../ai/cerebras'
 import { copyText } from '../util/clipboard'
 import type { V3Provider } from '../state/settings'
@@ -17,8 +17,12 @@ interface ConsultPhaseProps {
   inventory: Inventory | null
   initialProvider: V3Provider
   initialModel: string
+  /** Naming + key-color knobs from Settings, folded into the prompt. */
+  promptOptions?: SystemPromptOptions
   onSystem: (system: DesignSystem) => void
   onBack: () => void
+  /** Persist a provider/model change so it survives the next session. */
+  onProviderModelChange?: (provider: V3Provider, model: string) => void
 }
 
 const PROVIDERS: { id: V3Provider; label: string }[] = [
@@ -26,7 +30,15 @@ const PROVIDERS: { id: V3Provider; label: string }[] = [
   { id: 'cerebras', label: 'Cerebras' },
 ]
 
-export function ConsultPhase({ inventory, initialProvider, initialModel, onSystem, onBack }: ConsultPhaseProps) {
+export function ConsultPhase({
+  inventory,
+  initialProvider,
+  initialModel,
+  promptOptions,
+  onSystem,
+  onBack,
+  onProviderModelChange,
+}: ConsultPhaseProps) {
   const [provider, setProvider] = useState<V3Provider>(initialProvider)
   const [pasted, setPasted] = useState('')
   // The API key lives only here, in component memory. It is never posted to the
@@ -38,23 +50,31 @@ export function ConsultPhase({ inventory, initialProvider, initialModel, onSyste
   const [showPrompt, setShowPrompt] = useState(false)
   const [errors, setErrors] = useState<string[]>([])
   const abortRef = useRef<AbortController | null>(null)
-  // The prompt is built with ΔE clustering hints, so it is computed async after a
-  // scan. Until it is ready, the build/copy actions are disabled.
-  const [prompt, setPrompt] = useState('')
+  // The prompt needs ΔE clustering hints. Clustering depends only on the inventory
+  // (expensive, async), so it runs once per scan; the prompt also folds in the
+  // user's naming choices, so it is memoized separately and rebuilt when those
+  // change without re-clustering. Until the clusters land, build/copy are disabled.
+  const [clusters, setClusters] = useState<MergeGroup[] | null>(null)
 
   useEffect(() => {
     if (!inventory) {
-      setPrompt('')
+      setClusters(null)
       return
     }
     let alive = true
-    clusterAll(inventory).then((clusters) => {
-      if (alive) setPrompt(buildSystemPrompt(inventory, clusters))
+    setClusters(null)
+    clusterAll(inventory).then((result) => {
+      if (alive) setClusters(result)
     })
     return () => {
       alive = false
     }
   }, [inventory])
+
+  const prompt = useMemo(
+    () => (inventory && clusters ? buildSystemPrompt(inventory, clusters, promptOptions) : ''),
+    [inventory, clusters, promptOptions],
+  )
 
   // The one door from untrusted model text to a verdict: strictly parse, then
   // deterministically tidy (integer sizes, drop fully-transparent cruft, and
@@ -125,6 +145,7 @@ export function ConsultPhase({ inventory, initialProvider, initialModel, onSyste
             onClick={() => {
               setProvider(option.id)
               setErrors([])
+              onProviderModelChange?.(option.id, model)
             }}
           >
             {option.label}
@@ -180,7 +201,15 @@ export function ConsultPhase({ inventory, initialProvider, initialModel, onSyste
           </label>
           <label className="field">
             <span className="field__label">Model</span>
-            <select className="select" value={model} onChange={(event) => setModel(event.target.value)} disabled={busy}>
+            <select
+              className="select"
+              value={model}
+              onChange={(event) => {
+                setModel(event.target.value)
+                onProviderModelChange?.(provider, event.target.value)
+              }}
+              disabled={busy}
+            >
               {CEREBRAS_MODELS.map((option) => (
                 <option key={option} value={option}>
                   {option}
