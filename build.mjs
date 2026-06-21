@@ -7,11 +7,10 @@ const watch = process.argv.includes('--watch')
 const minify = !watch
 const sourcemap = watch ? 'inline' : false
 
-// The 2.5 interface: a single inlined UI (src/ui.tsx → src/ui2/**) with its
-// styles in src/ui2/styles.css. (The parallel `--next` flag and the retired
-// src/ui/** tree were removed at the 2.5 cut-over.)
+// The V3 interface: a single inlined UI (src/ui.tsx → src/v3/**) with its
+// styles in src/v3/styles.css. Everything ships inlined into one dist/ui.html.
 const uiEntry = 'src/ui.tsx'
-const uiStyles = 'src/ui2/styles.css'
+const uiStyles = 'src/v3/styles.css'
 
 // Figma's UI is a sandboxed iframe with no server to load external scripts from,
 // so the bundled UI JS must be inlined into a single HTML file.

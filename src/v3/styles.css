@@ -1,0 +1,130 @@
+/* V3 visual foundation (seed). Neutral chrome so the user's scanned palette is
+   the only saturated color on screen; one locked accent; light + dark parity.
+   The full token set, controls, and motion land in M1. */
+
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --surface: #f6f7f9;
+  --text: #1c1f24;
+  --muted: #5b6470;
+  --border: #e3e6ea;
+  --accent: #3b6cf6;
+  --danger-bg: #fdecec;
+  --danger-text: #8a1f1f;
+  --radius: 8px;
+  --radius-sm: 6px;
+  font-family: ui-sans-serif, 'SF Pro Text', 'Segoe UI', Roboto, system-ui, sans-serif;
+  font-size: 13px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15171a;
+    --surface: #1d2024;
+    --text: #e8eaed;
+    --muted: #9aa3ad;
+    --border: #2a2e34;
+    --accent: #6c8cff;
+    --danger-bg: #2a1a1a;
+    --danger-text: #f3b4b4;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+.app__bar {
+  display: flex;
+  align-items: center;
+  height: 44px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.app__brand {
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.app__error {
+  margin: 12px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-bg);
+  color: var(--danger-text);
+}
+
+.app__body {
+  flex: 1;
+  padding: 16px;
+}
+
+.phase {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.phase__title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.phase__lead {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.phase__todo {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.phase__choices {
+  display: grid;
+  gap: 8px;
+}
+
+.choice {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.choice:hover,
+.choice[data-active='true'] {
+  border-color: var(--accent);
+}
+
+.link {
+  align-self: flex-start;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}

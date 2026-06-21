@@ -22,7 +22,6 @@ import {
 } from '../src/core/ai'
 import { buildAiReviewPlan, buildAiReviewPrompt, cacheAiReviewDecisions, parseAiReviewResponse } from '../src/core/aiReview'
 import { buildContinuousManagerReport, buildSnapshotInventoryState } from '../src/core/continuous'
-import { fetchJsonWithTimeout, generateSystem, keyFor, modelFor, requestFor } from '../src/ui2/lib/aiClient'
 import { contrastRatio, deltaE2000, hexAlpha, hexToOklch, hexToRgba, nearestColorIndex } from '../src/core/color'
 import { buildDeviationInbox, dismissDeviation, resolveDeviation, restoreDeviation } from '../src/core/deviations'
 import { clusterAll, clusterColorFamilies, clusterTypeByWeight } from '../src/core/cluster'
@@ -67,8 +66,7 @@ import {
   SNAPSHOT_STORAGE_KEY,
   type SnapshotStorage,
 } from '../src/core/snapshot'
-import { runUi2CurationChecks } from './ui2-curation'
-import { runAiMergeChecks } from './ui2-aimerge'
+import { runV3ParseChecks } from './v3-parse'
 import { estimateDocumentBindingImpact } from '../src/sandbox/apply'
 import type { PluginToUI, UIToPlugin } from '../src/shared/messages'
 import {
@@ -91,8 +89,7 @@ function approx(a: number, b: number, eps = 0.01) {
   return Math.abs(a - b) <= eps
 }
 
-runUi2CurationChecks(check)
-runAiMergeChecks(check)
+runV3ParseChecks(check)
 
 // --- color math ---
 check('ΔE identical = 0', approx(deltaE2000('#2d6cdf', '#2d6cdf'), 0))
@@ -1621,78 +1618,8 @@ const inv: Inventory = {
     aiReviewCache: [],
     aiMergeCache: [],
   }
-  const sessionCredentials = { local: 'local-session-key', openai: 'openai-session-key', anthropic: 'anthropic-session-key' }
-  check(
-    'provider credentials are isolated in session state',
-    keyFor('openai', sessionCredentials) === 'openai-session-key' && keyFor('local', sessionCredentials) === 'local-session-key',
-  )
-  check('provider model preference supports free-text override', modelFor('openai', providerSettings) === 'custom-hosted-model')
-  const localActive = requestFor('local', 'p', providerSettings, sessionCredentials)
-  check(
-    'Local uses its active model and optional credential',
-    (() => {
-      const body = localActive.body as { model: string }
-      return body.model === 'active-local-model' && localActive.headers.authorization === 'Bearer local-session-key'
-    })(),
-  )
-  check('Local always uses direct transport', localActive.url === 'http://localhost:11434/v1/chat/completions')
-  check(
-    'Anthropic always uses direct transport',
-    requestFor('anthropic', 'p', providerSettings, sessionCredentials).url === 'https://api.anthropic.com/v1/messages',
-  )
-  check(
-    'hosted providers always use the fixed relay',
-    requestFor('openai', 'p', providerSettings, sessionCredentials).url === `${RELAY_URL}/proxy`,
-  )
-  for (const hosted of ['openai', 'cerebras', 'gemini', 'groq', 'grok', 'deepseek', 'openrouter'] as const) {
-    check(
-      `${hosted} uses the fixed relay`,
-      requestFor(hosted, 'p', providerSettings, { [hosted]: 'session-key' }).url === `${RELAY_URL}/proxy`,
-    )
-  }
-  const unsupportedLocalSettings = { ...providerSettings, baseUrl: 'http://localhost:9999' }
-  const unsupportedLocal = await generateSystem('local', 'p', unsupportedLocalSettings, sessionCredentials)
-  check(
-    'unsupported Local origin is rejected before fetch',
-    !unsupportedLocal.ok && /11434/.test(unsupportedLocal.error) && /1234/.test(unsupportedLocal.error),
-  )
-
-  let bodyTimeoutCleared = false
-  let bodyTimer: ReturnType<typeof setTimeout> | undefined
-  let bodyTimeoutError: unknown
-  try {
-    await fetchJsonWithTimeout({ url: 'http://localhost:8787/proxy', headers: { 'content-type': 'application/json' }, body: {} }, 1, {
-      fetchImpl: async (_input, init) => {
-        const stream = new ReadableStream({
-          start(controller) {
-            init?.signal?.addEventListener('abort', () => {
-              controller.error(Object.assign(new Error('sentinel stalled UI body'), { name: 'AbortError' }))
-            })
-          },
-        })
-        return new Response(stream, { status: 200 })
-      },
-      setTimeoutImpl: (handler, timeoutMs) => {
-        bodyTimer = setTimeout(handler, timeoutMs)
-        return 31
-      },
-      clearTimeoutImpl: (timeoutId) => {
-        check('UI timeout cleanup receives the active timer id', timeoutId === 31)
-        if (bodyTimer) clearTimeout(bodyTimer)
-        bodyTimeoutCleared = true
-      },
-    })
-  } catch (error) {
-    bodyTimeoutError = error
-  }
-  check(
-    'UI timeout remains active while reading a stalled response body',
-    typeof bodyTimeoutError === 'object' &&
-      bodyTimeoutError !== null &&
-      'name' in bodyTimeoutError &&
-      bodyTimeoutError.name === 'AbortError',
-  )
-  check('UI timeout is cleaned after a stalled response body', bodyTimeoutCleared)
+  // The AI transport client + its timeout tests moved out with the retired UI.
+  // V3's Cerebras relay client and its proxy/extractor/error tests arrive in M2.
 
   const migrated = sanitizePersistedSettings({
     ...providerSettings,
