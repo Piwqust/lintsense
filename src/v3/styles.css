@@ -35,10 +35,23 @@
   box-sizing: border-box;
 }
 
+/* Honor reduced-motion globally: no spinner, progress, or hover transitions. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+
 body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
+  /* Long token names/hex values must wrap, never force horizontal scroll at 360px. */
+  overflow-wrap: anywhere;
 }
 
 .app {

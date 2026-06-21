@@ -3,10 +3,7 @@
 // settings via figma.clientStorage.
 
 import { applySystem, previewLayers, previewMergeImpact } from './sandbox/apply'
-import { applyLegacyTypographyCleanup, previewLegacyTypographyCleanup } from './sandbox/cleanup'
-import { deleteSnapshot, loadSnapshots, saveSnapshot } from './core/snapshot'
 import { extractInventory, ScanCancelledError } from './sandbox/extract'
-import { buildVerifySnapshot } from './sandbox/report'
 import type { PluginToUI, UIToPlugin } from './shared/messages'
 import { sanitizePersistedSettings } from './shared/types'
 
@@ -61,16 +58,7 @@ figma.ui.onmessage = async (message: UIToPlugin) => {
             draftFingerprint: message.draftFingerprint,
           }),
         )
-        // Dev mode: independently re-read the document so the work can be audited.
-        let verify
-        if (message.options?.devMode) {
-          try {
-            verify = await buildVerifySnapshot(message.system, message.options, result)
-          } catch (err) {
-            result.errors.push(`verify: ${err instanceof Error ? err.message : String(err)}`)
-          }
-        }
-        post({ type: 'apply-result', result, verify, requestId: message.requestId, draftFingerprint: message.draftFingerprint })
+        post({ type: 'apply-result', result, requestId: message.requestId, draftFingerprint: message.draftFingerprint })
         break
       }
       case 'preview': {
@@ -95,38 +83,6 @@ figma.ui.onmessage = async (message: UIToPlugin) => {
         await figma.clientStorage.setAsync(SETTINGS_KEY, settings ?? {})
         break
       }
-      case 'load-snapshots': {
-        const result = await loadSnapshots(figma.clientStorage)
-        if (result.ok) post({ type: 'snapshots-result', operation: 'load', history: result.history })
-        else post({ type: 'snapshots-error', operation: 'load', code: result.code })
-        break
-      }
-      case 'save-snapshot': {
-        const result = await saveSnapshot(
-          figma.clientStorage,
-          message.system,
-          new Date(),
-          message.inventory,
-          message.policyExceptionCount ?? 0,
-        )
-        if (result.ok) post({ type: 'snapshots-result', operation: 'save', history: result.history })
-        else post({ type: 'snapshots-error', operation: 'save', code: result.code })
-        break
-      }
-      case 'preview-legacy-typography-cleanup': {
-        post({ type: 'legacy-typography-cleanup-preview', preview: await previewLegacyTypographyCleanup() })
-        break
-      }
-      case 'apply-legacy-typography-cleanup': {
-        post({ type: 'legacy-typography-cleanup-result', result: await applyLegacyTypographyCleanup(message.ids) })
-        break
-      }
-      case 'delete-snapshot': {
-        const result = await deleteSnapshot(figma.clientStorage, message.id)
-        if (result.ok) post({ type: 'snapshots-result', operation: 'delete', history: result.history })
-        else post({ type: 'snapshots-error', operation: 'delete', code: result.code })
-        break
-      }
       case 'get-selection-count':
         postSelectionCount()
         break
@@ -135,15 +91,6 @@ figma.ui.onmessage = async (message: UIToPlugin) => {
         if (Number.isFinite(message.width) && Number.isFinite(message.height)) {
           figma.ui.resize(Math.max(MIN_W, Math.round(message.width)), Math.max(MIN_H, Math.round(message.height)))
         }
-        break
-      case 'reveal':
-        // Variables/collections aren't canvas nodes, so we can't zoom to them —
-        // point the user at the right panel instead (best-effort).
-        figma.notify(
-          message.target === 'primitives'
-            ? 'Open the Variables panel to see the Primitives collection.'
-            : 'Open the Variables panel to see the Semantic collection.',
-        )
         break
       case 'close':
         figma.closePlugin()
