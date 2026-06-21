@@ -66,6 +66,7 @@ import {
   SNAPSHOT_STORAGE_KEY,
   type SnapshotStorage,
 } from '../src/core/snapshot'
+import { runV3ApplyChecks } from './v3-apply'
 import { runV3ConsultChecks } from './v3-consult'
 import { runV3DraftChecks } from './v3-draft'
 import { runV3ParseChecks } from './v3-parse'
@@ -97,6 +98,7 @@ runV3ParseChecks(check)
 runV3ScanChecks(check)
 runV3DraftChecks(check)
 runV3PreviewChecks(check)
+runV3ApplyChecks(check)
 
 // --- color math ---
 check('ΔE identical = 0', approx(deltaE2000('#2d6cdf', '#2d6cdf'), 0))

@@ -1,6 +1,6 @@
 // V3 root: the four-phase state machine (scan -> consult -> verdict -> apply)
-// and the async-safety guards. M1 implements the Scan phase end to end; the
-// later phases fill in across M2-M4.
+// and the async-safety guards. Each phase has its own pure state module with a
+// generation/nonce/requestId guard so a stale async result can never land.
 
 import { useEffect, useRef, useState } from 'react'
 import type { DesignSystem, ScanScope } from '../shared/types'
@@ -9,6 +9,8 @@ import { DEFAULT_V3_SETTINGS, migrateSettings, type V3Settings } from './state/s
 import { beginScan, cancelScan, initialScanState, isEmptyInventory, reduceScanMessage, type ScanState } from './state/scan'
 import { effectiveSystem, initDraft, type DraftState } from './state/draft'
 import { initialPreviewState, reducePreviewMessage, type PreviewState } from './state/preview'
+import { beginApply, initialApplyState, reduceApplyMessage, type ApplyState } from './state/apply'
+import { fingerprintSystem } from '../core/merge'
 import { ScanPhase } from './phases/Scan'
 import { ConsultPhase } from './phases/Consult'
 import { VerdictPhase } from './phases/Verdict'
@@ -25,6 +27,7 @@ export function App() {
   // so every later phase works from trusted data.
   const [draft, setDraft] = useState<DraftState | null>(null)
   const [preview, setPreview] = useState<PreviewState>(initialPreviewState)
+  const [apply, setApply] = useState<ApplyState>(initialApplyState)
   const [selectionCount, setSelectionCount] = useState<number | null>(null)
   // Mirror the latest scan state so the imperative scan/cancel handlers can read
   // the current generation without going stale in a closure.
@@ -33,6 +36,9 @@ export function App() {
   // Monotonic preview nonce: the latest request's nonce is the only one whose
   // result the reducer will accept (stale-preview guard).
   const previewNonce = useRef(0)
+  // Mirror apply state so the imperative apply trigger reads the live requestId.
+  const applyRef = useRef(apply)
+  applyRef.current = apply
 
   useEffect(() => {
     const off = onPluginMessage((message) => {
@@ -46,6 +52,17 @@ export function App() {
       }
       if (message.type === 'preview-result') {
         setPreview((prev) => reducePreviewMessage(prev, message))
+        return
+      }
+      if (message.type === 'apply-progress' || message.type === 'apply-result') {
+        setApply((prev) => reduceApplyMessage(prev, message))
+        return
+      }
+      if (message.type === 'error') {
+        // An error belongs to whichever async op is active; each reducer guards on
+        // its own status, so feeding both is safe.
+        setApply((prev) => reduceApplyMessage(prev, message))
+        setScan((prev) => reduceScanMessage(prev, message))
         return
       }
       setScan((prev) => reduceScanMessage(prev, message))
@@ -94,6 +111,7 @@ export function App() {
     setScan((prev) => ({ ...initialScanState, generation: prev.generation }))
     setDraft(null)
     setPreview(initialPreviewState)
+    setApply(initialApplyState)
     setPhase('scan')
   }
 
@@ -101,6 +119,24 @@ export function App() {
   const acceptSystem = (system: DesignSystem) => {
     setDraft(initDraft(system))
     setPhase('verdict')
+  }
+
+  // Seal the curated draft and write it. The requestId + sealed fingerprint let
+  // the reducer drop any stale progress/result from a superseded apply.
+  const startApply = () => {
+    if (!draft) return
+    const system = effectiveSystem(draft)
+    const fingerprint = fingerprintSystem(system)
+    const next = beginApply(applyRef.current, fingerprint)
+    setApply(next)
+    post({
+      type: 'apply',
+      system,
+      options: { hidePrimitives: false, rebindLayers: settings.rebindLayers },
+      requestId: next.requestId,
+      draftFingerprint: fingerprint,
+    })
+    setPhase('apply')
   }
 
   return (
@@ -127,15 +163,9 @@ export function App() {
           />
         ) : null}
         {phase === 'verdict' && draft ? (
-          <VerdictPhase
-            draft={draft}
-            preview={preview}
-            onChange={setDraft}
-            onBack={() => setPhase('consult')}
-            onApply={() => setPhase('apply')}
-          />
+          <VerdictPhase draft={draft} preview={preview} onChange={setDraft} onBack={() => setPhase('consult')} onApply={startApply} />
         ) : null}
-        {phase === 'apply' ? <ApplyPhase /> : null}
+        {phase === 'apply' ? <ApplyPhase apply={apply} onStartOver={backToScan} onBackToVerdict={() => setPhase('verdict')} /> : null}
       </main>
     </div>
   )

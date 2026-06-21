@@ -516,6 +516,26 @@ body {
   line-height: 1.45;
 }
 
+/* Apply result */
+.result {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.result li {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.result strong {
+  font-weight: 650;
+}
+
 /* Progress + spinner */
 .progress {
   height: 6px;
