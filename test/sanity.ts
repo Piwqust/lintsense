@@ -19,6 +19,7 @@ import { runV3ClipboardChecks } from './v3-clipboard'
 import { runV3ConsultChecks } from './v3-consult'
 import { runV3DraftChecks } from './v3-draft'
 import { runV3ParseChecks } from './v3-parse'
+import { runV3PlacementChecks } from './v3-placement'
 import { runV3PreviewChecks } from './v3-preview'
 import { runV3RefineChecks } from './v3-refine'
 import { runV3ScanChecks } from './v3-scan'
@@ -40,6 +41,7 @@ runV3ScanChecks(check)
 runV3DraftChecks(check)
 runV3PreviewChecks(check)
 runV3RefineChecks(check)
+runV3PlacementChecks(check)
 
 // A small fixture for the kept-core smoke checks below.
 const inv: Inventory = {
@@ -110,6 +112,33 @@ const VALID_REPLY =
   check(
     'prompt: instructs a small shared opacity scale, not one token per opacity',
     /opacity scale/i.test(buildPrompt(inv, [])) && !/emit BOTH as separate primitives/.test(buildPrompt(inv, [])),
+  )
+  // Placement-aware naming: the static rules teach the as:/near: hints, and a row
+  // carrying placement evidence renders it into the inventory column.
+  check(
+    'prompt: teaches placement-aware naming (as:/near:)',
+    /as:background/.test(buildPrompt(inv, [])) && /near:/.test(buildPrompt(inv, [])),
+  )
+  const placedPrompt = buildPrompt(
+    {
+      ...inv,
+      colors: [
+        {
+          id: 'c0',
+          hex: '#2d6cdf',
+          opacity: 1,
+          usage: { fill: 5, stroke: 0, text: 0 },
+          samples: [],
+          roles: ['background'],
+          nearText: ['Submit'],
+        },
+      ],
+    },
+    [],
+  )
+  check(
+    'prompt: renders structural placement hints in a color row',
+    /as:background/.test(placedPrompt) && /near:"Submit"/.test(placedPrompt),
   )
 
   const normalized = normalizeSystem({

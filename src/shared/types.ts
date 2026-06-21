@@ -99,6 +99,13 @@ export interface RawColor {
   usage: { fill: number; stroke: number; text: number; gradient?: number }
   samples: string[] // node names where it appears
   contexts?: string[] // nearest component/frame names (for purpose-based naming)
+  // Structural placement evidence (filled during extraction). `roles` are the
+  // structural jobs this color does on the canvas, ranked by frequency
+  // (background, surface, border, text, icon, fill); `nearText` is a couple of
+  // representative labels sitting on/next to it. Both help the AI name by where the
+  // value actually lives, not just by its hue.
+  roles?: string[]
+  nearText?: string[] // representative nearby/contained text labels
   pages?: string[] // page names where it appears (set during extraction)
 }
 
@@ -114,6 +121,10 @@ export interface RawTextToken {
   usage: number
   samples: string[]
   contexts?: string[] // nearest component/frame names (for purpose-based naming)
+  // Element archetypes this text sits inside (button, input, card…), ranked by
+  // frequency — structural evidence for the role even when the layer name is
+  // generic. A label inside a Button is a label, not a heading, however big it is.
+  roles?: string[]
   pages?: string[] // page names where it appears (set during extraction)
 }
 

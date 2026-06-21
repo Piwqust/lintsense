@@ -13,6 +13,7 @@ import type {
   RawTextToken,
   ScanScope,
 } from '../shared/types'
+import { archetypeFromNames, rankTags, structuralColorRole, type ColorPlacementFacts } from '../core/placement'
 
 const MANAGED_MARK = 'LintSense'
 
@@ -87,6 +88,85 @@ function nodeContext(node: BaseNode): string[] {
   return [component, own, frame].filter(Boolean)
 }
 
+// Every meaningful name from a node up to (not including) the page, own name first.
+// Used only to detect the element archetype (button/input/card…), which benefits
+// from the WHOLE ancestor chain, while `nodeContext` stays compact for naming.
+function ancestorNames(node: BaseNode): string[] {
+  const names: string[] = []
+  if (isMeaningfulName(node.name)) names.push(node.name)
+  let n: BaseNode | null = node.parent
+  let hops = 0
+  while (n && n.type !== 'PAGE' && n.type !== 'DOCUMENT' && hops < 8) {
+    if (isMeaningfulName(n.name)) names.push(n.name)
+    n = n.parent
+    hops++
+  }
+  return names
+}
+
+// px²: a background-sized surface, well above any button/card/control.
+const BIG_AREA = 200_000
+
+/** Structural facts about a node, gathered once and shared by all of its paints. */
+interface NodePlacement {
+  nodeType: string
+  topLevel: boolean
+  container: boolean
+  bigArea: boolean
+  archetype: string | undefined
+  nearText: string
+}
+
+function nodeArea(node: BaseNode): number {
+  const w = 'width' in node ? (node as { width: number }).width : 0
+  const h = 'height' in node ? (node as { height: number }).height : 0
+  return Number.isFinite(w) && Number.isFinite(h) ? w * h : 0
+}
+
+// A representative text label on or next to a node: the first non-empty TEXT in a
+// shallow, bounded search of the node's descendants, else a TEXT sibling. This is
+// the "nearby layer" signal — a fill whose frame contains "Submit" is an action
+// surface. Bounded (fixed node budget) and best-effort; any failure yields ''.
+function nearbyLabel(node: BaseNode): string {
+  try {
+    const clip = (s: string) => s.replace(/\s+/g, ' ').trim().slice(0, 24)
+    const textOf = (n: BaseNode): string =>
+      n.type === 'TEXT' && typeof (n as TextNode).characters === 'string' ? clip((n as TextNode).characters) : ''
+    if ('children' in node) {
+      const queue: BaseNode[] = [...(node as ChildrenMixin).children]
+      let budget = 16
+      while (queue.length && budget-- > 0) {
+        const n = queue.shift()!
+        const text = textOf(n)
+        if (text) return text
+        if ('children' in n) for (const child of (n as ChildrenMixin).children) queue.push(child)
+      }
+    }
+    const parent = node.parent
+    if (parent && 'children' in parent) {
+      for (const sib of (parent as ChildrenMixin).children) {
+        if (sib === node) continue
+        const text = textOf(sib)
+        if (text) return text
+      }
+    }
+  } catch {
+    /* best-effort: nearby text is a hint, never required */
+  }
+  return ''
+}
+
+function placementOf(node: BaseNode): NodePlacement {
+  return {
+    nodeType: node.type,
+    topLevel: node.parent?.type === 'PAGE',
+    container: 'children' in node && (node as ChildrenMixin).children.length > 0,
+    bigArea: nodeArea(node) >= BIG_AREA,
+    archetype: archetypeFromNames(ancestorNames(node)),
+    nearText: nearbyLabel(node),
+  }
+}
+
 const PROGRESS_EVERY = 400
 
 export async function extractInventory(
@@ -116,7 +196,14 @@ export async function extractInventory(
     if (value && arr.length < cap && !arr.includes(value)) arr.push(value)
   }
 
-  function addColor(hex: string, opacity: number, role: 'fill' | 'stroke' | 'text' | 'gradient', sample: string, contexts: string[]) {
+  function addColor(
+    hex: string,
+    opacity: number,
+    role: 'fill' | 'stroke' | 'text' | 'gradient',
+    sample: string,
+    contexts: string[],
+    placement: NodePlacement,
+  ) {
     // Identity includes the opacity bucket (rounded to whole percent — fine for
     // design, where sub-1% opacity differences are imperceptible), so the same
     // hue used at different opacities (e.g. #060606 at 90% / 60%) is distinct.
@@ -130,6 +217,8 @@ export async function extractInventory(
         usage: { fill: 0, stroke: 0, text: 0, gradient: 0 },
         samples: [],
         contexts: [],
+        roles: [],
+        nearText: [],
         pages: [],
       }
       colorMap.set(key, entry)
@@ -137,6 +226,18 @@ export async function extractInventory(
     entry.usage[role] = (entry.usage[role] ?? 0) + 1
     pushUnique(entry.samples, sample)
     for (const c of contexts) pushUnique(entry.contexts!, c)
+    // Structural placement: record this paint's job (ranked across all usages at
+    // the end) and a representative nearby label (skipped for text paints, where the
+    // text itself is the content, not "nearby" context).
+    const facts: ColorPlacementFacts = {
+      paintRole: role,
+      nodeType: placement.nodeType,
+      topLevel: placement.topLevel,
+      container: placement.container,
+      bigArea: placement.bigArea,
+    }
+    entry.roles!.push(structuralColorRole(facts))
+    if (role !== 'text' && placement.nearText) pushUnique(entry.nearText!, placement.nearText, 2)
     pushUnique(entry.pages!, activePage, 12)
   }
 
@@ -149,7 +250,14 @@ export async function extractInventory(
   // `mult` is the node's own layer opacity (node.opacity), folded into every paint
   // alpha so a shape made transparent via the layer-opacity slider is tokenized at
   // its true alpha instead of as opaque.
-  function collectPaints(paints: readonly Paint[], role: 'fill' | 'stroke' | 'text', sample: string, contexts: string[], mult: number) {
+  function collectPaints(
+    paints: readonly Paint[],
+    role: 'fill' | 'stroke' | 'text',
+    sample: string,
+    contexts: string[],
+    mult: number,
+    placement: NodePlacement,
+  ) {
     for (const paint of paints) {
       if (paint.visible === false) continue
       if (paint.type === 'SOLID') {
@@ -161,14 +269,14 @@ export async function extractInventory(
           unboundColorPaints++
           pushUnique(unboundColorSamples, sample, 8)
         }
-        addColor(rgbToHex(paint.color), (paint.opacity ?? 1) * mult, role, sample, contexts)
+        addColor(rgbToHex(paint.color), (paint.opacity ?? 1) * mult, role, sample, contexts, placement)
       } else if (
         paint.type === 'GRADIENT_LINEAR' ||
         paint.type === 'GRADIENT_RADIAL' ||
         paint.type === 'GRADIENT_ANGULAR' ||
         paint.type === 'GRADIENT_DIAMOND'
       ) {
-        collectGradient(paint, sample, contexts, mult)
+        collectGradient(paint, sample, contexts, mult, placement)
       }
     }
   }
@@ -178,20 +286,20 @@ export async function extractInventory(
   // and ColorStop.boundVariables is read-only), so we capture them under the
   // `gradient` usage bucket: they become named primitives + palette tokens, yet —
   // having zero fill/stroke/text usage — never win a usage-scored role.
-  function collectGradient(paint: GradientPaint, sample: string, contexts: string[], mult: number) {
+  function collectGradient(paint: GradientPaint, sample: string, contexts: string[], mult: number, placement: NodePlacement) {
     const paintOpacity = (paint.opacity ?? 1) * mult
     for (const stop of paint.gradientStops) {
       const alpha = (stop.color.a ?? 1) * paintOpacity
       if (alpha < 0.05) continue // a near-invisible stop isn't a useful token
-      addColor(rgbToHex(stop.color), alpha, 'gradient', sample, contexts)
+      addColor(rgbToHex(stop.color), alpha, 'gradient', sample, contexts, placement)
     }
   }
 
   // Shadow/effect colors are real palette colors too (e.g. tinted shadows).
-  function collectEffects(effects: readonly Effect[], sample: string, contexts: string[], mult: number) {
+  function collectEffects(effects: readonly Effect[], sample: string, contexts: string[], mult: number, placement: NodePlacement) {
     for (const ef of effects) {
       if ((ef.type === 'DROP_SHADOW' || ef.type === 'INNER_SHADOW') && ef.visible !== false) {
-        addColor(rgbToHex(ef.color), (ef.color.a ?? 1) * mult, 'fill', sample, contexts)
+        addColor(rgbToHex(ef.color), (ef.color.a ?? 1) * mult, 'fill', sample, contexts, placement)
       }
     }
   }
@@ -203,6 +311,9 @@ export async function extractInventory(
       // not abort the whole scan — skip it and keep going.
       try {
         const contexts = nodeContext(node)
+        // Structural placement (element archetype, geometry, nearby text), computed
+        // once and shared by every paint and text segment on this node.
+        const placement = placementOf(node)
         // The node's own layer opacity multiplies all of its paints (a 30%-opacity
         // shape with an opaque fill reads as 30% on canvas). Fold it in so the token
         // captures the real alpha. Only the node's OWN opacity — a parent frame's
@@ -210,13 +321,13 @@ export async function extractInventory(
         const nodeAlpha = 'opacity' in node ? ((node as SceneNode & { opacity?: number }).opacity ?? 1) : 1
         // TEXT colors come from per-segment fills below, not node-level fills.
         if (node.type !== 'TEXT' && 'fills' in node && Array.isArray(node.fills)) {
-          collectPaints(node.fills, 'fill', node.name, contexts, nodeAlpha)
+          collectPaints(node.fills, 'fill', node.name, contexts, nodeAlpha, placement)
         }
         if ('strokes' in node && Array.isArray(node.strokes)) {
-          collectPaints(node.strokes, 'stroke', node.name, contexts, nodeAlpha)
+          collectPaints(node.strokes, 'stroke', node.name, contexts, nodeAlpha, placement)
         }
         if ('effects' in node && Array.isArray(node.effects)) {
-          collectEffects(node.effects, node.name, contexts, nodeAlpha)
+          collectEffects(node.effects, node.name, contexts, nodeAlpha, placement)
         }
 
         if (node.type === 'TEXT') {
@@ -239,7 +350,7 @@ export async function extractInventory(
               pushUnique(unboundTextSamples, node.name, 8)
             }
             if (Array.isArray(seg.fills)) {
-              collectPaints(seg.fills, 'text', node.name, contexts, nodeAlpha)
+              collectPaints(seg.fills, 'text', node.name, contexts, nodeAlpha, placement)
             }
 
             const roundedSize = Math.round(seg.fontSize * 100) / 100
@@ -267,6 +378,7 @@ export async function extractInventory(
                 usage: 0,
                 samples: [],
                 contexts: [],
+                roles: [],
                 pages: [],
               }
               typeMap.set(key, token)
@@ -274,6 +386,9 @@ export async function extractInventory(
             token.usage++
             pushUnique(token.samples, node.name)
             for (const c of contexts) pushUnique(token.contexts!, c)
+            // Element archetype this text sits inside (button → label, input → body…),
+            // ranked across all occurrences at the end.
+            if (placement.archetype) token.roles!.push(placement.archetype)
             pushUnique(token.pages!, activePage, 12)
           }
         }
@@ -329,6 +444,18 @@ export async function extractInventory(
 
   const colors = [...colorMap.values()].sort((a, b) => totalUsage(b) - totalUsage(a))
   const type = [...typeMap.values()].sort((a, b) => b.fontSize - a.fontSize || b.usage - a.usage)
+
+  // Fold the raw per-usage placement hits into the couple of dominant tags worth
+  // sending to the model, and drop empty arrays back to undefined (optional shape).
+  for (const color of colors) {
+    const ranked = rankTags(color.roles ?? [], 2)
+    color.roles = ranked.length ? ranked : undefined
+    if (color.nearText && color.nearText.length === 0) color.nearText = undefined
+  }
+  for (const token of type) {
+    const ranked = rankTags(token.roles ?? [], 2)
+    token.roles = ranked.length ? ranked : undefined
+  }
 
   // Tell the UI why a scan came back empty, so it can tailor the empty state.
   const reason =

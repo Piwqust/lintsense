@@ -21,25 +21,41 @@ export function buildPrompt(
   // on these uniform arrays. We also drop fields the model doesn't need:
   // node-name samples, and lineHeight/letterSpacing — the plugin reconstructs
   // those deterministically from fromIds, so the model never has to echo them.
-  // context = the component/frame a token lives in — the key signal for naming
-  // by PURPOSE (an "Input" text is body, not a heading). Kept as the last,
-  // free-text column so embedded spaces don't break the others.
-  const ctx = (c?: string[]) =>
-    c && c.length
-      ? ` | ${c
+  // placement = WHERE a value sits on the canvas, the key signal for naming by
+  // PURPOSE. Three free-text parts, last column so embedded spaces are harmless:
+  //   names         the component/frame/layer it lives in ("Input" text is body)
+  //   as:<role>     the structural job from geometry ("as:background", "as:border")
+  //   near:"<text>" a label on/next to it ("near:\"Submit\"" → an action surface)
+  // The as:/near: hints come from the canvas itself, so they stay reliable even
+  // when the layer name is a generic "Rectangle 5".
+  const placementCtx = (names?: string[], roles?: string[], near?: string[]) => {
+    const parts: string[] = []
+    if (names && names.length)
+      parts.push(
+        names
           .slice(0, 2)
           .map((x) => x.slice(0, 24))
-          .join(' / ')}`
-      : ''
+          .join(' / '),
+      )
+    if (roles && roles.length) parts.push(`as:${roles.join('/')}`)
+    if (near && near.length) parts.push(`near:"${near[0]}"`)
+    return parts.length ? ` | ${parts.join(' · ')}` : ''
+  }
   // opacityPct is included EXPLICITLY: the model must see which colors are
   // transparent (and at what %), or it can't emit the 8-digit/-a{pct} variants and
   // silently drops transparency. Two rows with the same hex but different
   // opacityPct are DISTINCT colors.
   const colors = inventory.colors
-    .map((c) => `${c.id} ${c.hex} ${Math.round(c.opacity * 100)} ${c.usage.fill} ${c.usage.stroke} ${c.usage.text}${ctx(c.contexts)}`)
+    .map(
+      (c) =>
+        `${c.id} ${c.hex} ${Math.round(c.opacity * 100)} ${c.usage.fill} ${c.usage.stroke} ${c.usage.text}${placementCtx(c.contexts, c.roles, c.nearText)}`,
+    )
     .join('\n')
   const type = inventory.type
-    .map((t) => `${t.id} | ${t.fontFamily} | ${t.fontStyle} | ${Math.round(t.fontSize * 100) / 100} | ${t.usage}${ctx(t.contexts)}`)
+    .map(
+      (t) =>
+        `${t.id} | ${t.fontFamily} | ${t.fontStyle} | ${Math.round(t.fontSize * 100) / 100} | ${t.usage}${placementCtx(t.contexts, t.roles)}`,
+    )
     .join('\n')
   const merges = groups.length ? groups.map((g) => `${g.id} ${g.kind} ${g.members.join(',')}`).join('\n') : '(none)'
   // The user can designate key colors in Review; when set they are authoritative
@@ -83,10 +99,11 @@ TYPOGRAPHY (lookup axes are internal, never published as Variables or baked into
 - textTokens: named "{role}/{size}" (role in {display,heading,title,body,label,caption}); append "-{weight}" when weight is not regular (e.g. body/md-semibold) and "-italic" for italics; regular upright stays unmodified. Each references familyKey/weightKey/sizeKey and lists fromIds. Do NOT output lineHeight or letterSpacing — the plugin fills those.
 
 RULES
-- Use the CONTEXT column (the component / layer / frame a token lives in) to name by PURPOSE, not by value or size. Text: Input/Field/TextArea/Search/Select → body (NOT a heading just because it is large); Button/Tab/Chip/Nav → label; Title/Header/Headline/H2/H3 → heading or title; H1/Hero → display; Caption/Hint/Helper/Footnote/Overline → caption. Color: Button/CTA/Primary/Action → brand; Border/Stroke/Divider → border; Background/Canvas/Overlay → background; Surface/Card/Sheet/Modal → surface; Success/Positive → feedback/success; Error/Danger/Destructive → feedback/danger; Warning/Caution → feedback/warning; Info/Notice → feedback/info; Link → text/link; Disabled/Muted → text/muted; Icon → icon.
+- Use the PLACEMENT column (the last column: the component / layer / frame a token lives in, plus an "as:<job>" structural hint and a "near:<text>" nearby label) to name by PURPOSE, not by value or size. Text: Input/Field/TextArea/Search/Select → body (NOT a heading just because it is large); Button/Tab/Chip/Nav → label; Title/Header/Headline/H2/H3 → heading or title; H1/Hero → display; Caption/Hint/Helper/Footnote/Overline → caption. Color: Button/CTA/Primary/Action → brand; Border/Stroke/Divider → border; Background/Canvas/Overlay → background; Surface/Card/Sheet/Modal → surface; Success/Positive → feedback/success; Error/Danger/Destructive → feedback/danger; Warning/Caution → feedback/warning; Info/Notice → feedback/info; Link → text/link; Disabled/Muted → text/muted; Icon → icon.
+- PREFER the structural hints when the layer name is generic (e.g. "Rectangle 5"). "as:background" → a background/* role; "as:surface" → surface/*; "as:border" → border/*; "as:icon" → icon/*; "as:text" → a text/* role. The "near:" label sharpens intent: near:"Submit"/"Buy now"/"Continue" → an action color (brand/*); near:"Error"/"Failed" → feedback/danger; near:"Online"/"Success" → feedback/success. The same hue can take DIFFERENT roles by placement — a blue used "as:background" is background/*, the same blue "as:icon" next to a label is icon or brand. Decide each by where it actually sits.
 - Design a SMALL, coherent type scale and map the page ONTO it. Anchor it so the most-used body size is md, build a handful of steps around md, and SNAP each scanned size to the nearest step (e.g. 15/16/17 → md), listing every source id in that token's fromIds. Aim for ~4-7 sizes total across the whole system; do NOT preserve 1px differences. PAIR roles to sane sizes: display/heading take the large steps, body sits around md, label/caption take the small steps — never give a label or caption a display size. Never merge across family, weight, italic, case, or decoration (those stay distinct tokens even at the same size).
 - Never put a font-family name in a token NAME. Token names MUST be unique WITHOUT numeric suffixes: if two would collide (same role/size/weight), disambiguate by role or weight (e.g. body/md vs label/md, or body/md vs body/md-semibold) — never "body/md-2".
-- When the context and the raw value disagree, prefer the context.${rulesLine}
+- When the placement and the raw value disagree, prefer the placement. In EVERY suggestedMerges.rationale, justify the choice from placement evidence (the as:/near:/name signals), not just the hex or px — say WHY this role/merge fits where the value lives.${rulesLine}
 
 THEMING (output ONE set of values — the plugin auto-derives a Dark theme from them; do NOT output dark values yourself)
 - Dark mode is generated by INVERTING the lightness of NEUTRAL semantic roles, so: name the whole neutral ramp across its full light→dark range; give neutrals clear roles (background/*, surface/*, text/*, border/*); and keep brand, accent and feedback colors as real chromatic hues — never fold a brand or status color into the neutral ramp, or it would invert along with the surfaces.
@@ -99,10 +116,10 @@ OPTIONAL FURTHER MERGES (you ALREADY consolidated the base above — list here O
 - Reference ONLY names you defined above. NEVER propose merging across opacity, font family, weight, italic, text case, or decoration — those are distinct styles, not duplicates.${brandLine}
 
 INVENTORY
-COLORS (columns: id hex opacityPct fillCount strokeCount textCount | context)
+COLORS (columns: id hex opacityPct fillCount strokeCount textCount | placement: names · as:<structural job> · near:"<label>")
 ${colors}
 
-TYPE (columns: id | family | style | sizePx | usage | context)
+TYPE (columns: id | family | style | sizePx | usage | placement: names · as:<element>)
 ${type}
 
 CLUSTERS (the plugin already found these ids perceptually close — FOLD each cluster into ONE token via fromIds; columns: id kind memberIds)
