@@ -1,12 +1,9 @@
 # Features
 
-This folder contains coordinator-owned feature specs.
+The V2.5 manager feature specifications were archived for the V3 AI-native
+rebuild. The active source of truth is [`docs/project/`](../docs/project/),
+especially [`brief.md`](../docs/project/brief.md) and
+[`ai-native-rebuild-plan.md`](../docs/project/ai-native-rebuild-plan.md).
 
-Init creates or updates only `features/00-roadmap.md`. After init, the coordinator and planning lane turn roadmap candidates into feature specs.
-
-Naming:
-
-- Roadmap: `features/00-roadmap.md`
-- Feature specs: `features/NN-short-kebab-title.md`
-
-Feature specs should be stable once implementation starts. Record completed walkthrough notes or non-blocking follow-ups under `docs/follow-ups/`, not inside active feature specs.
+Historical specifications live in
+[`docs/archive/v2.5-manager/features/`](../docs/archive/v2.5-manager/features/).

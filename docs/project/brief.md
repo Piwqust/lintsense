@@ -1,180 +1,114 @@
-# Project Brief
+# Project Brief — V3 AI-native
 
-Init status: initialized
+## Status
 
-## Snapshot
+Active product direction for branch `codex/v3-ai-native`. This brief and
+[`ai-native-rebuild-plan.md`](./ai-native-rebuild-plan.md) are the active
+product documents. The manager roadmap, feature specs, follow-ups, and
+walkthroughs are historical material in
+[`../archive/v2.5-manager/`](../archive/v2.5-manager/).
 
-- Project name: LintSense
-- One-sentence idea: Turn colors and typography found in a Figma document into compact color Variables and reusable Text Styles, then manage future drift.
-- Primary user: Figma designers and design-system maintainers working with inconsistent or legacy files.
-- Current milestone: v3 Design System Specialist and Manager.
-- Repository: `C:/Users/wheny/Desktop/CODE/LintSense_v2`.
-- GitHub: `origin` is configured as `https://github.com/Piwqust/lintsense.git`; pushing or creating GitHub resources still requires human approval.
-- Last updated: 2026-06-16
+## Product intent
 
-## Product Intent
+LintSense turns colors and typography found in a Figma selection, page, or file
+into a finished design system. The user scans a scope, asks an AI to make the
+design decisions, reads a plain-language verdict, previews document impact, and
+applies it.
 
-LintSense scans a Figma page, selection, or file; extracts color and typography usage; proposes compact color Variables and literal Text Styles; and applies them without forcing a manual inventory. It should help teams turn inconsistent source files into a maintainable design-system foundation while keeping the designer in control of naming, merging, themes, optional AI review, and layer rebinding.
+The product is a short specialist engagement, not a design-system manager. Its
+only token domains are color Variables and literal Figma Text Styles.
 
-## Success Criteria
+## Primary workflow
 
-- A user can scan, review, refine, apply, and export a color-and-type design system from a real Figma document.
-- Live AI works through supported direct providers, local OpenAI-compatible servers, or the optional loopback relay without storing or logging API keys.
-- Merge suggestions remain font-safe, explain their rationale, preview their impact, detect conflicts, and can be reversed before Apply.
-- The plugin exposes actionable token-health findings and can compare saved design-system snapshots.
-- A configurable growth policy limits token proliferation without destructive automatic changes.
-- A local deviation Inbox and optional compact AI review focus attention on unresolved semantic work.
-- Typecheck, lint, formatting, pure-logic tests, and production build pass before handoff.
+1. **Scan.** Extract an inventory from a selection, page, or file.
+2. **Consult AI.** Use copy-paste or a provider API to produce one validated
+   `DesignSystem`.
+3. **Read the verdict.** See the palette and typography, every merge with its
+   reason and confidence, and the dry-run impact on the document.
+4. **Apply.** Create or reuse managed items and, by default, rebind matching
+   layers. Report exactly what changed.
 
-## Non-Goals
+The full scan is the only inventory extraction. Preview and Apply may each
+re-read the document to calculate or perform bindings; neither replaces the
+scanned inventory.
 
-- Spacing, radius, effect, shadow, or gradient token extraction.
-- Publishing font family, weight, size, line height, or letter spacing as Figma Variables.
-- Importing and normalizing an existing external design system.
-- A hosted LintSense backend, account system, billing system, or cloud secret storage.
-- Expanding scan scope beyond the existing selection, page, and whole-file modes.
-- Automatic production publishing or Figma Community submission.
+## Scope and non-goals
 
-## Users And Workflows
+In scope:
 
-Primary workflow:
+- Color Variables, semantic modes, and literal Figma Text Styles.
+- AI naming, role assignment, light/dark values, and safe consolidations.
+- A compact, reversible pre-Apply adjustment for a name or merge decision.
+- A dry-run preview and an explicit Apply gate.
 
-- Scan a Figma document, review extracted colors and typography, triage deviations, refine names/themes/merges, apply Variables and Text Styles, and optionally rebind layers.
+Out of scope:
 
-Secondary workflows:
+- Spacing, radius, shadows, effects, gradient tokens, typography Variables,
+  dashboards, inboxes, policies, snapshots, drift tracking, change history,
+  reconciliation workspaces, and legacy-cleanup screens.
+- Automatic deletion, renaming, or mutation of user-owned Figma variables and
+  styles.
+- A hosted backend, account system, credential storage, or publishing flow.
 
-- Export DTCG JSON.
-- Use Anthropic, hosted providers through the relay, or a local OpenAI-compatible model.
-- Audit token health and compare the current system with earlier snapshots.
+## AI and provider policy
 
-## Architecture And Stack
+- **Required paths:** copy-paste and the **Cerebras API**. Cerebras is the
+  required live-provider path and always uses the bundled fixed loopback relay
+  at `http://localhost:8787`.
+- **Optional paths:** Anthropic, OpenAI, Gemini, Groq, Grok, DeepSeek,
+  OpenRouter, and approved local OpenAI-compatible servers may be exposed after
+  they meet the same request, parsing, error, privacy, and test contract. They
+  are not V3 acceptance criteria.
+- API credentials exist only in UI session memory. They are never saved,
+  logged, exported, or included in a sandbox message.
+- Every reply, regardless of transport, must pass the shared strict parser
+  before it can reach Preview or Apply.
 
-Preferred stack:
+## Merge and Apply contract
 
-- TypeScript, React 18, esbuild, and the Figma Plugin API.
-- Node.js 18+ for the optional zero-dependency local relay.
+A selected merge is represented in the final `DesignSystem` by one surviving
+primitive or Text Style plus source IDs that map to it. The default Apply:
 
-Interfaces:
+1. creates or reuses only matching LintSense-managed Variables and Text Styles;
+2. rebinds matching scanned layers to the surviving item when rebinding is on;
+3. leaves user-owned items and unrelated document content untouched; and
+4. never deletes the source item just because it is absent from this draft.
 
-- Figma sandbox entrypoint in `src/code.ts`.
-- React UI iframe: `src/ui.tsx` bootstraps the 2.5 "System Studio" interface in `src/ui2/` (the retired "Spectrum" `src/ui/` tree was removed at the 2.5 cut-over).
-- Loopback relay in `relay/index.js`.
+Preview reports the resulting binding counts before the user applies. A merge
+can be turned off before Apply; document writes are sealed once Apply begins.
 
-Data model or storage:
+## Architecture boundary
 
-- Pure design-system and inventory contracts in `src/shared/types.ts`.
-- Figma `clientStorage` for local plugin settings and bounded snapshots.
-- No external database.
+V3 preserves behavioral contracts, not the previous UI or manager
+implementation. The Figma sandbox, typed messages, inventory/design-system
+types, single-file build, and untrusted-reply boundary define the compatibility
+surface. V3 UI code is authored in a new `src/v3/` tree and may use a small
+adapter only after the adapter is covered by a focused test. Previous UI and
+manager modules are reference material, not a dependency target.
 
-External services:
+`parseSystem` currently lives in `src/core/prompt.ts`; `src/core/validate.ts`
+currently validates names. The V3 implementation must either retain that exact
+boundary or move parsing into a dedicated module with unchanged tests. It must
+not describe `validate.ts` as the parser until that move actually happens.
 
-- Optional, user-selected AI providers: Anthropic, OpenAI, Cerebras, Gemini, Groq, xAI, DeepSeek, OpenRouter, and local OpenAI-compatible servers.
-- Figma runtime and document APIs.
-- No MCP servers or workspace connectors are approved for this project.
+## Migration and safety
 
-Provider transport boundary:
+On first V3 launch, persisted settings are reduced to scope, provider/model,
+locale, theme, and rebind preference. Retired policy, inbox, cache, snapshot,
+and manager settings are discarded without exposing old credentials. Existing
+snapshot storage is left intact but V3 neither reads nor writes it; it is never
+deleted automatically.
 
-- Anthropic and Local use direct requests.
-- Hosted providers use the bundled loopback relay at `http://localhost:8787`.
-- Custom or remote relay URLs are not part of the current milestone.
+Human approval remains required before real provider calls, starting the relay,
+changing domains or provider transport, publishing, or modifying a real Figma
+document outside a disposable walkthrough.
 
-## Data, Privacy, And Risk
+## Definition of done
 
-Sensitive data:
-
-- User-supplied provider API keys.
-- Figma document inventory and contextual layer names included in AI prompts.
-
-Secret handling:
-
-- Agents do not request, read, store, or pass provider keys.
-- Humans enter keys through the plugin or provider-controlled UI.
-- Provider credentials live in UI session memory only and are not persisted in Figma storage.
-- Legacy persisted credentials are removed during settings migration without displaying or logging them.
-- Secret-dependent commands require a separately approved local/provider path that does not print values.
-
-Risky operations:
-
-- Creating or changing Figma variables, styles, modes, and layer bindings.
-- Sending generated prompts to an external AI provider.
-- Starting the local relay or publishing packages/plugins.
-
-Recovery and backup expectations:
-
-- Preserve the user's dirty worktree and never overwrite unrelated changes.
-- Keep merge changes reversible before Apply.
-- Keep snapshot history bounded in `figma.clientStorage`.
-- Require a manual Figma walkthrough for document-writing behavior.
-
-## Human-In-The-Loop Gates
-
-MUST involve human:
-
-- Adding providers or domains, changing privacy/data-retention behavior, handling real API keys, starting external or local services, publishing packages/plugins, deploying, creating remotes, or pushing.
-- Broad product-scope changes such as adding new token domains or changing what document data is sent to AI.
-
-SHOULD involve human:
-
-- Naming defaults, theme behavior, merge aggressiveness, visual/UI direction, roadmap priority, and destructive-looking rebinding UX.
-
-Agent may decide:
-
-- Low-risk implementation details consistent with this brief, feature specs, and existing code.
-- Test fixtures, internal helper boundaries, and documentation corrections that do not change product behavior or external access.
-
-## Agent Orchestration Model
-
-Recommended default:
-
-- Coordinator, architect, one bounded implementation worker, and a walkthrough agent for the first formal slice.
-- Later lanes may use a smaller team; add a reviewer for correctness, security, contract, or regression risk.
-
-Specialists to add only when useful:
-
-- Analyst
-- Architect
-- Reviewer
-- Walkthrough/test guide
-- Deployment guide
-- UI/UX reviewer
-
-Custom recurring roles:
-
-- None currently.
-
-## Delivery Plan
-
-Implemented slices:
-
-- C01 provider matrix and fixed loopback relay.
-- C02 reversible merge preview, conflicts, document-impact estimation, and Undo.
-- C03 token-health dashboard.
-- C04 bounded local snapshots and change log.
-
-Remaining release work:
-
-- Complete Feature 08, the Mobbin-backed UI redesign that turns the plugin into a persistent manager workspace.
-- Execute the approved human Figma and live-provider walkthroughs.
-- Keep publication, remotes, pushes, and deployment as separate approvals.
-
-## Testing And Walkthrough
-
-Automated checks:
-
-- `npm run typecheck`
-- `npm run lint`
-- `npm run format:check`
-- `npm test`
-- `npm run build`
-
-Manual walkthrough expectations:
-
-- Import `manifest.json` in Figma desktop and exercise scan, Overview, Inbox, Library, Changes, Apply, export, provider error handling where relevant, and relay health only when explicitly approved.
-
-Definition of done:
-
-- Relevant automated checks pass, the exact user workflow is manually verified when Figma APIs are touched, no secrets are stored or logged, docs match shipped behavior, and remaining risks are recorded.
-
-## Open Questions
-
-- Which additional providers, if any, should receive human-run live checks during release hardening after C01?
+- Copy-paste and Cerebras both produce a strictly validated system.
+- The four-phase flow works with generation, nonce, request-ID, and fingerprint
+  stale-response guards.
+- Preview and Apply report accurate effects on a disposable Figma file.
+- The build is one inlined `dist/ui.html`; UI code has no `figma` access; no
+  secrets persist; all automated checks pass.
+- The V3 walkthrough passes before a human decides whether to merge the branch.

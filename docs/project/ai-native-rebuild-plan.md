@@ -1,393 +1,262 @@
-# LintSense — AI-native rebuild plan
+# LintSense — V3 AI-native rebuild plan
 
-> Companion to [`v2.5-foundation.md`](./v2.5-foundation.md) (the abstract
-> concept). This file is the **actionable build plan**: what we cut, what we
-> keep, the UX, the screens, the milestones, and the gates.
->
-> Branch: `codex/v3-ai-native`. This document is plan-only; no `src/**` is
-> changed by the planning pass.
+> **Status:** active plan for `codex/v3-ai-native`. This document supersedes
+> the manager/System Studio direction. Historical plans and walkthroughs are in
+> [`../archive/v2.5-manager/`](../archive/v2.5-manager/) and are not
+> implementation requirements.
 
----
+## 1. Locked decisions
 
-## 0. Locked decisions (from the kickoff)
-
-| Decision | Choice |
+| Decision | V3 choice |
 | --- | --- |
-| Output of the planning pass | **Plan + concept only.** Stop for review before any code. |
-| AI dependency | **AI is strictly required.** No offline/deterministic system. Copy-paste *is* the no-key AI path; without AI there is no result. |
-| Existing UI code | **True clean slate.** Treat `src/ui2/**` (and any prior surfaces) as gone. Rebuild the interface from scratch against the message contract + the kept substrate. |
-| UI/UX reference | `design-taste-frontend` skill (Mobbin MCP not connected in this environment). |
+| Product shape | One short specialist flow: scan → consult AI → read verdict → apply. |
+| AI dependency | Required. There is no deterministic or offline system generator. Copy-paste is the no-key AI path. |
+| Required live API | **Cerebras**, through the bundled fixed loopback relay at `http://localhost:8787`. |
+| Other providers | Optional. They ship only after they satisfy the same transport, parsing, privacy, error, and test contract as Cerebras. |
+| Existing UI | Not reused. V3 is written in a new `src/v3/**` tree. |
+| Existing core | A source of behavioral evidence only. Import a legacy helper only through a small tested V3 adapter. |
+| Token scope | Color Variables and literal Figma Text Styles only. |
+| Safety | The AI cannot write to Figma. A validated draft, preview, and human Apply gate remain mandatory. |
 
-**Product north star:** *scan → ask the AI → read a simple summary → apply a
-finished design system.* Four beats, one screen at a time, no manager surface.
+## 2. Product contract
 
----
+The user chooses a Figma selection, page, or file. LintSense extracts the color
+and type inventory, asks an AI to propose a complete system, and presents a
+short verdict. The user can accept it or make a narrow reversible adjustment,
+then explicitly applies the result.
 
-## 1. Goals and non-goals
+The verdict must answer four questions in under a minute:
 
-**Goals**
+1. What system will exist: primitive colors, semantic roles, modes, and Text
+   Styles.
+2. What was consolidated: each source → survivor decision, reason, and
+   confidence.
+3. Where it lands: the dry-run counts for layers, styles, Variables, and Text
+   Styles.
+4. What will not be touched: user-owned and unrelated Figma content.
 
-- A linear, four-phase flow with no tabs, routes, inbox, or dashboards.
-- The AI is the engine: it sets names, scale, roles, light/dark, typography
-  tokens, and the merges between near-identical tokens.
-- A genuinely *simple* summary: what the system is, what merged into what and
-  why, and where in the document it lands — readable in under a minute.
-- A finished system the user can accept as-is, with only light optional tweaks.
-- Both AI paths first-class: **copy-paste** (no key) and **provider API**
-  (session-only key).
+No routes, tabs, inboxes, health scores, policy budgets, snapshots, drift
+tracking, reconciliation workspace, or cleanup flow survive in V3.
 
-**Non-goals (explicitly cut)**
+### Truth about document reads
 
-- Offline/deterministic generation, the heuristic builder as a user-facing path.
-- Deviation inbox, policy budgets, token-health dashboard, snapshots, continuous
-  drift, standalone reconciliation/legacy-cleanup screens, the agent-console
-  identity and its perpetual "core" animation.
-- Any new scope of tokens (still **colors + typography only**).
+Scan is the only full inventory extraction. `preview` reads enough of the
+document to calculate its binding plan; `apply` reads it again while writing.
+Neither result may replace a newer scanned inventory. All three operations keep
+their stale-response guards.
 
----
+### Merge and apply semantics
 
-## 2. Architecture: keep / cut
+A merge has one survivor and one or more sources. The final draft maps each
+merged source ID to its survivor and stores a non-empty rationale plus a
+confidence in `[0, 1]`.
 
-### 2.1 Keep (the substrate — physics + safety, untouched)
+- A selected merge produces one surviving Variable or Text Style in the draft.
+- Preview reports every binding that would move to that survivor.
+- Apply creates or reuses matching LintSense-managed items and rebinds matching
+  scanned layers by default.
+- Apply never deletes a source Variable or Text Style merely because the V3
+  draft omits it, and never renames, deletes, or mutates user-owned items.
+- The user may turn off one merge or rename one role before Apply. These changes
+  are overlays over an immutable validated base, never mutations of the AI
+  reply.
 
-- `src/code.ts`, `src/sandbox/**` — extraction + apply; the only Figma access.
-- `src/shared/messages.ts`, `src/shared/types.ts` — the typed seam + data model.
-- `src/core/ai.ts` — provider matrix + relay transport + security posture.
-- `src/core/prompt.ts` — compact prompt builder (`buildPrompt`). May be trimmed
-  to the new flow but reused, not rewritten from zero.
-- `src/core/validate.ts` (`parseSystem` / `validateSystem`) — strict
-  untrusted-reply validation. **Load-bearing; never bypass.**
-- `build.mjs` single-inlined-file pipeline (esbuild → one `dist/ui.html`).
+## 3. Architecture boundaries
 
-### 2.2 Keep as quiet internals (no UI), evaluate during build
+V3 keeps only the contracts that let a new interface safely work with Figma:
 
-- `src/core/color.ts`, `naming.ts`, `ramp.ts`, `normalize.ts` — useful for
-  rendering swatches, validating names, and normalizing the AI's semantic layer
-  even though the AI now drives decisions.
-- `src/core/export.ts` (DTCG) — small, may be kept behind a single "Export"
-  affordance later. Not in the v1 critical path.
+- **Sandbox contract.** `src/code.ts` and the needed `src/sandbox/**` behavior:
+  scan, preview, apply, settings, selection count, resize, and close. The UI
+  never gets `figma` access.
+- **Shared contract.** `Inventory`, `DesignSystem`, `PreviewResult`,
+  `ApplyResult`, and the typed postMessage seam. M0 reduces them to V3-only
+  fields after the new shell compiles.
+- **AI boundary.** One strict parser is the only route from untrusted text to a
+  `DesignSystem`. Today `parseSystem` lives in `src/core/prompt.ts`, while
+  `src/core/validate.ts` validates names. M0 either preserves that boundary or
+  moves parsing to `src/v3/ai/parse.ts` with equivalent tests; it must not claim
+  that `validate.ts` is the parser before such a move.
+- **Build boundary.** `dist/ui.html` remains one inlined file. No external
+  scripts, fonts, or stylesheets load at runtime.
 
-### 2.3 Cut (delete with the old UI, or stop calling)
+V3 must not import `src/ui2/**`, manager state, the heuristic pipeline, policy,
+inbox, audit, snapshot, drift, reconciliation, or AI-review machinery. A legacy
+pure helper can enter only through a V3 adapter with a direct test that proves
+its V3 behavior. The default is to re-derive a smaller helper.
 
-- All of `src/ui2/**` (surfaces, components, styles, state, lib UI glue).
-- `src/core/heuristic.ts` as a *primary* path, `cluster.ts`, `deviations.ts`,
-  `policy.ts`, `audit.ts`, `reconcile.ts`, `library.ts`, `snapshot.ts`,
-  `continuous.ts`, `modes.ts`/`overlay.ts`/`merge.ts`/`aiReview.ts`/`aiMerge.ts`
-  **as user-facing machinery.** Some logic (e.g. dark-mode derivation, merge
-  replay) may be folded into how we *apply the AI's decisions*; the plan's M2/M3
-  decide per-module whether to keep a function or delete the file. Default
-  posture: **delete unless a kept path imports it.**
-- Retired message handlers (snapshots, merge-impact-as-screen, legacy cleanup)
-  and their `PluginSettings` fields once no surface uses them.
+## 4. AI and provider design
 
-> Rule for the executor: a `src/core` file survives only if something on the
-> kept critical path (scan → prompt → validate → preview → apply) imports it.
-> Everything else goes, and the test suite shrinks to match.
+### Required paths
 
----
+1. **Copy-paste.** Build a compact prompt, copy it, paste a model reply, and
+   parse it through the same strict gate.
+2. **Cerebras.** Present Cerebras as the required live-provider choice. The V3
+   client creates an OpenAI-compatible request, sends it only to the bundled
+   relay at `http://localhost:8787/proxy`, extracts text, and passes it through
+   the same parser. The key stays in component memory only.
 
-## 3. UX design direction (taste-informed)
+The existing relay already has a Cerebras allowlist. M3 verifies the request
+shape and provider routing in tests; it does not make a real network request.
 
-**Design read:** *a compact Figma plugin panel for designers, with a calm,
-confident, editorial-tool language, leaning toward native CSS + a neutral
-system-grotesque + restrained motion.* This is product UI, so the taste skill's
-landing-page mechanics don't apply, but its discipline does.
+### Optional providers
 
-**Dials:** `VARIANCE 4 / MOTION 4 / DENSITY 5`. Calm, dense-but-breathing, motion
-only where it communicates.
+Anthropic, OpenAI, Gemini, Groq, Grok, DeepSeek, OpenRouter, and approved local
+OpenAI-compatible servers are optional adapters. The V3 UI does not need to
+expose them in its first usable release. An adapter may be enabled only when it
+has a request builder, response extractor, relay/direct transport policy,
+actionable error mapping, session-only credentials, and focused tests. Adding a
+domain or changing transport remains a human decision gate.
 
-**Principles enforced:**
+### Validation and prompt schema
 
-- **The chrome never competes with the user's palette.** The panel is neutral
-  (one cool-grey base) so the scanned swatches are the only saturated color on
-  screen. One single locked accent for primary actions and focus.
-- **Type:** system-grotesque stack (`ui-sans-serif, "SF Pro Text", "Segoe UI
-  Variable", Roboto, system-ui`) for body; the summary headline gets slightly
-  tighter tracking and heavier weight for a "finished report" feel. No bundled
-  webfont (single-file + size budget); Inter is acceptable as a fallback per the
-  skill's tool-UI override, but it is not the design intent.
-- **Shape:** one radius scale (8px cards, 6px controls, full-pill nothing). Lock
-  it everywhere.
-- **Motion (MOTION 4, all reduced-motion-safe):** scan progress bar; a calm,
-  single "working" indicator while the AI is consulted (not the old pulsing
-  agent core); a 150-200ms reveal when the summary lands. Nothing loops forever.
-  Every animation must answer "what does this communicate?" (progress, waiting,
-  arrival). Under `prefers-reduced-motion` all collapse to instant.
-- **Full state cycles, always:** empty (nothing to scan), loading (scan + AI),
-  error (scan failed / no selection / AI unreachable / reply rejected), and the
-  happy verdict. Skeletons matching final shape, not spinners, where possible.
-- **Dark + light parity** from the start (Figma themes both exist); same
-  hierarchy and contrast in both. WCAG AA on all text and controls.
-- **Copy rules:** plain functional language; **zero em-dashes** in any visible
-  string (use periods, commas, or a spaced hyphen); no "agent"/hype words; one
-  label per intent. The summary reads like a colleague's note, not telemetry.
+The prompt requests one complete `DesignSystem` plus merge entries containing
+kind, sources, survivor, rationale, and confidence. The strict parser rejects:
 
----
+- unknown source IDs or names;
+- missing survivors, invalid aliases, cycles, duplicate names, and malformed
+  color or typography values;
+- empty rationale, non-finite confidence, or confidence outside `[0, 1]`;
+- a color merge across opacity or a typography merge across family, weight,
+  italic, case, decoration, line-height, or letter spacing.
 
-## 4. The four phases (screen specs)
+Rejected replies return exact field-level errors. They never reach preview,
+settings, or the sandbox.
 
-One panel, one phase visible at a time, with a slim persistent header (wordmark +
-current scope + settings affordance). A back-affordance returns to the previous
-phase; a new scan resets to Phase A.
+## 5. Data, settings, and migration
 
-### Phase A — Scan
+The V3 settings shape contains only last scope, provider/model choice, locale,
+theme, and the rebind preference. Provider keys are excluded by type and runtime
+sanitization.
 
-Pick a scope and go. Live selection count drives the default.
+The first V3 load sanitizes the previous settings object and writes only those
+allowed non-secret fields. Manager-only policy, cache, inbox, snapshot, and
+drift fields are discarded. Existing snapshot storage is neither read nor
+deleted; V3 simply does not surface it. This prevents surprise destruction while
+removing it from the product.
 
-```
-┌───────────────────────────────────────┐
-│ LintSense                          ⚙   │
-├───────────────────────────────────────┤
-│  Build a design system from…          │
-│                                       │
-│  ( ) Current selection   (12 layers)  │
-│  (•) This page                        │
-│  ( ) Whole file                       │
-│                                       │
-│            [  Scan  ]                  │
-│                                       │
-│  Nothing selected? Pick a page or     │
-│  file scope above.                    │
-└───────────────────────────────────────┘
-```
-
-- States: idle; scanning (progress + cancel, fed by `scan-progress`); empty
-  result (`empty_selection`/`empty_page`/`empty_file` → friendly guidance, not an
-  error); error.
-- Honors scan `generation`; cancel bumps it.
-
-### Phase B — Consult the AI
-
-After `inventory` arrives, the user chooses how the AI is reached and runs it.
+## 6. Target module layout
 
 ```
-┌───────────────────────────────────────┐
-│ ← Scan of "Marketing"   142 colors,   │
-│                          18 text       │
-├───────────────────────────────────────┤
-│  How should the AI build this?        │
-│                                       │
-│  [ Paste into a chat model ]  (default│
-│  [ Use a provider API     ]   if key) │
-│                                       │
-│  ── Paste path ──────────────────     │
-│  1. Copy the prompt     [ Copy ]      │
-│  2. Paste the model's reply below:    │
-│  ┌─────────────────────────────────┐  │
-│  │ (paste here)                    │  │
-│  └─────────────────────────────────┘  │
-│            [  Build system  ]          │
-│                                       │
-│  ── Provider path ───────────────     │
-│  Provider [Anthropic ▾]  Model [▾]    │
-│  API key (this session only) [······] │
-│            [  Build system  ]          │
-│  ⓘ Hosted providers need the local    │
-│    relay running. Anthropic & local   │
-│    are direct.                        │
-└───────────────────────────────────────┘
-```
-
-- Paste path: `buildPrompt(inventory, …)` → copyable prompt; reply textarea →
-  `parseSystem` → validated `DesignSystem` or specific per-error feedback.
-- Provider path: session-only key; `generateSystem` via `core/ai.ts`; same
-  validator. Calling state shows the single calm "working" indicator + cancel.
-- Errors are actionable: network/relay/HTTP mapped messages; parse rejections
-  list exactly what was wrong (bad name, alias to missing primitive, etc.).
-
-### Phase C — The summary (the centerpiece)
-
-The screen the user actually reads. A specialist's note, top to bottom.
-
-```
-┌───────────────────────────────────────┐
-│ ← Your design system            ✓ ready│
-├───────────────────────────────────────┤
-│  A 9-color system with light + dark,   │
-│  6 semantic roles, and 5 text styles.  │
-│  18 raw colors merged down to 9.       │
-│                                       │
-│  Palette                              │
-│  ▢▢▢▢▢  ▢▢▢▢  ▢▢   (primitive swatches)│
-│  brand/ text/ bg/ surface/ border/…   │
-│                                       │
-│  What I merged            (9 changes)  │
-│  • #3B82F6 + #3C84F7 → blue/500        │
-│    near-identical, 0.4 ΔE   ·  98%     │
-│  • Inter 15/16/17 → body/md            │
-│    one body size   ·  92%              │
-│  • … (collapsible, full list)         │
-│                                       │
-│  Where this lands                     │
-│  214 fills · 38 text · 6 styles change │
-│                                       │
-│  Light tweaks (optional)  ▸           │
-│                                       │
-│            [  Apply to document  ]     │
-└───────────────────────────────────────┘
-```
-
-- **At a glance:** one or two plain sentences summarizing the system + the
-  consolidation win (token-count reduction).
-- **Palette + type preview:** real swatches (honor the M8 swatch-render fix:
-  block-level fill, inline-block container) and a small type specimen.
-- **What I merged:** the AI's consolidations as `from → to` with a one-line
-  reason and confidence. Collapsible; the *whole* list is reachable (no hidden
-  rows), even if the AI payload was capped.
-- **Where this lands:** the `preview` dry-run counts (`PreviewResult`,
-  nonce-guarded) so "where/how much" is honest before Apply.
-- **Light tweaks (optional, collapsed by default):** rename a role, or toggle a
-  single merge off. Applied as a reversible overlay re-derived from the validated
-  base. Kept deliberately minimal; the default is "accept."
-
-### Phase D — Apply + done
-
-```
-┌───────────────────────────────────────┐
-│  Applying…  tokens ▰▰▰▰▱  rebinding ▱  │
-│  ────────────────────────────────────  │
-│  ✓ Done. 9 variables, 5 styles,        │
-│    214 layers rebound.                 │
-│            [ Scan again ]   [ Export ] │
-└───────────────────────────────────────┘
-```
-
-- `apply` with `requestId` + `draftFingerprint`; render `apply-progress` then
-  `apply-result`. Seal curation the moment apply begins.
-- Done state offers a fresh scan (and optional DTCG export if kept).
-
----
-
-## 5. State & data flow
-
-- **Validated base + reversible overlay.** The AI reply, once through
-  `parseSystem`, is the immutable base `DesignSystem`. Any Phase-C tweak (rename,
-  un-merge) composes deterministically on top and re-derives cleanly; never
-  mutate the base.
-- **Async guards (all kept):** scan `generation`; preview `nonce`; apply
-  `requestId` + `draftFingerprint`; settings load-once on mount.
-- **Credentials session-only:** provider key held in component state, never sent
-  to `save-settings`, never logged.
-- **Persisted (non-secret) settings** shrink to what the new flow needs:
-  last scope, provider + per-provider model, naming preference (if exposed),
-  theme, locale. Everything tied to cut features is removed from `PluginSettings`
-  (and `sanitizePersistedSettings` updated).
-
----
-
-## 6. Module layout (new UI)
-
-```
-src/ui.tsx                 # entry: createRoot + message loop + async guards
-src/ui2/                   # rebuilt from scratch (old contents deleted)
-  app.tsx                  # phase state machine: scan → consult → summary → apply
+src/ui.tsx                 # V3 bootstrap only
+src/v3/
+  App.tsx                  # four-phase state machine and stale guards
   phases/
     Scan.tsx
     Consult.tsx
-    Summary.tsx
+    Verdict.tsx
     Apply.tsx
-  components.tsx           # small primitive set: Swatch, TypeSpecimen, Button,
-                           #   Field, Progress, Collapsible, ErrorNote
-  lib/
-    messaging.ts           # typed postMessage send/receive (re-derived)
-    ai.ts                  # thin caller over core/ai.ts (paste + provider)
-    clipboard.ts           # copy helper (lift if trivial)
-    i18n.ts                # makeT mechanism re-used; strings re-authored
-    settings.ts            # load/save the slimmed PluginSettings
-  styles.css               # new tokens + the four-phase layout, light/dark
+  ai/
+    prompt.ts              # compact V3 prompt
+    parse.ts               # strict untrusted-reply gate
+    cerebras.ts            # relay request, extraction, error mapping
+  state/
+    draft.ts               # immutable base + reversible small overlays
+    settings.ts            # V3 settings migration and sanitization
+  components.tsx           # Button, Field, Progress, Swatch, TypeSpecimen,
+                           # Collapsible, ErrorNote
+  messaging.ts             # typed UI ↔ sandbox wrapper
+  styles.css               # light/dark tokens and four-phase layout
 ```
 
-> "Clean slate" means new authorship of every surface, component, and style.
-> Purely mechanical helpers (clipboard, the `makeT` i18n mechanism, the typed
-> message wrapper) may be re-derived rather than reinvented for novelty's sake,
-> but no old screen, component, or stylesheet is carried over.
+The old `src/ui2/**` tree is deleted only after `src/ui.tsx` imports the V3
+shell and the automated gates are green. No UI code is copied across unchanged.
 
----
+## 7. Delivery milestones
 
-## 7. Milestones (each gated on typecheck · lint · format:check · test · build)
+Every milestone ends with `typecheck`, `lint`, `format:check`, `test`, and
+`build`.
 
-- **M0 — Demolition + scaffold.** Delete old `src/ui2/**`; prune cut `src/core`
-  files and their tests; trim the message contract + `PluginSettings` to the kept
-  set; stand up an empty four-phase shell that compiles and ships a blank
-  `dist/ui.html`. Gates green on an intentionally minimal app.
-- **M1 — Design system + primitives.** New tokens, the neutral chrome, one locked
-  accent, light/dark, the small component set (Swatch with the render fix,
-  TypeSpecimen, Button, Field, Progress, Collapsible, ErrorNote), motion + reduced
-  motion. No business logic yet; a primitives gallery for visual QA.
-- **M2 — Phase A (Scan).** Scope select + live selection count + scan + progress
-  + cancel + empty/error states, wired to `scan`/`inventory` with `generation`.
-- **M3 — Phase B (Consult).** Both AI paths: paste (prompt copy + reply →
-  `parseSystem`) and provider (`generateSystem`), session-only key, model pick,
-  calling/cancel, mapped errors + per-error parse feedback.
-- **M4 — Phase C (Summary).** The verdict: at-a-glance sentences, palette + type
-  preview, "what I merged" (full list, confidence + reason), "where this lands"
-  via `preview` dry run, and the minimal optional tweaks as reversible overlays.
-- **M5 — Phase D (Apply) + settings + i18n + a11y + resize.** `apply` with
-  request/fingerprint guards, progress + result + error, seal-on-apply; slimmed
-  settings; en/ru strings re-authored; keyboard/focus/contrast pass; resize ≥
-  360×480; optional DTCG export.
-- **M6 — Polish + verification.** Headless-browser render of all four phases in
-  light + dark at 360 / 420 / 920 with a mock inventory and a mock AI reply
-  (verify swatches actually paint, not just a11y snapshot). New pure tests for
-  the phase machine + overlay re-derivation, modeled on the old `test/sanity.ts`
-  harness. Separate-lane code-review + security-review (session-only creds,
-  never-trust-blind, fixed network posture, single inlined file).
+### M0 — contracts and empty V3 shell
 
-Human gate retained from prior milestones: the disposable-file **Figma
-walkthrough** of the real flow (agents cannot verify document writes), and the
-branch merge decision.
+- Add the `src/v3/` shell and switch `src/ui.tsx` to it.
+- Define the reduced message/settings contract and settings migration.
+- Lock the parser location and write baseline valid/invalid parser tests.
+- Keep the old UI present only until the empty shell builds; then remove it and
+  prune unreachable manager handlers in small compilable commits.
 
----
+**Exit:** a single inlined blank V3 UI builds, no V3 import reaches `src/ui2`.
 
-## 8. AI specifics
+### M1 — visual foundation and Scan
 
-- **Prompt:** reuse `buildPrompt` (compact, columnar; omits line-height /
-  letter-spacing / case / decoration and node-name samples to cut input tokens;
-  key colors authoritative). Trim any fields tied to cut features.
-- **Decisions we ask the model for:** primitive + semantic naming and scale,
-  semantic roles, light/dark behavior, typography tokens, and the merge set with
-  per-merge rationale + confidence. The merge rationale + confidence feed the
-  "what I merged" list directly, so the prompt must request them in a
-  parseable shape the validator already enforces (or extend the validator
-  minimally and add a test).
-- **Validation:** `parseSystem` stays the single gate. If the merge-rationale
-  shape needs a field the current parser doesn't cover, extend it with strict
-  rules (reject invented ids, non-boolean apply, out-of-range confidence,
-  non-kebab reason codes) and a unit test. Never trust a reply blind.
-- **Transport:** unchanged. Anthropic + local direct; all hosted via the fixed
-  `localhost:8787` relay; manifest allowlist unchanged; keys session-only.
+- Implement restrained light/dark design tokens, accessible controls, reduced
+  motion, and the empty, scanning, cancelled, empty-result, and error states.
+- Wire scope, selection count, `scan`, `scan-progress`, `inventory`, and
+  `cancel-scan` with generation guards.
 
----
+**Exit:** a stale or cancelled scan cannot replace the current inventory.
 
-## 9. Risks & open questions
+### M2 — Consult AI
 
-1. **Merge metadata in the AI reply.** The new summary leans on per-merge reason
-   + confidence. Confirm `parseSystem` already carries these (the old aiMerge
-   path had them) or budget a small, tested validator extension. *(M3/M4.)*
-2. **Single-file size budget.** Prior builds shipped ~325 KB. A fresh stylesheet
-   + React is fine; do not add a bundled webfont. Watch the budget at M1/M6.
-3. **No offline result.** With AI strictly required, a user with no key who
-   won't copy-paste gets nothing. Phase B must make the copy-paste path
-   obviously the zero-setup default, with clear instructions.
-4. **Pruning `src/core` safely.** Deleting modules risks breaking a kept import.
-   M0 must compile after each deletion; keep a function (not the whole file) only
-   when a kept path needs it.
-5. **Locale surface.** Re-authoring en/ru for a much smaller UI is cheap; ensure
-   no orphaned strings remain (a known prior cleanup item).
+- Implement the copy-paste path and strict reply errors.
+- Implement the Cerebras relay client, session-only key field, model choice,
+  loading/cancel state, and mapped relay/HTTP errors.
+- Add pure tests for the Cerebras proxy payload, text extraction, and malformed
+  provider responses. No live call or relay start occurs in automation.
 
----
+**Exit:** copy-paste and Cerebras produce the same validated draft boundary.
 
-## 10. Definition of done (for the eventual build, not this pass)
+### M3 — Verdict and preview
 
-- The four phases work end to end against the real sandbox in Figma.
-- AI is required and both paths (paste + provider) produce a validated system.
-- The summary is genuinely simple and explains merges with reasons + confidence.
-- All invariants hold: single inlined file, no `figma` in UI, no persisted
-  secrets, fixed network posture, min 360×480, untrusted-AI validation,
-  reversible-until-apply.
-- Five gates green; headless render verified in light + dark; separate-lane
-  reviews clean; Figma walkthrough done; branch ready for the human merge call.
+- Render the concise system summary, swatches, type specimens, full merge list,
+  reasons, confidence, and narrow reversible adjustments.
+- Send nonce-tagged previews and ignore stale preview results.
+- Verify that every visible consolidation has a valid source, survivor, reason,
+  confidence, and preview impact.
 
----
+**Exit:** the default verdict needs no editing, while a single safe adjustment
+can be reversed without modifying the validated base.
 
-*Next step after approval: execute M0 (demolition + scaffold) on this branch.*
+### M4 — Apply and done state
+
+- Wire request ID and draft fingerprint through Apply progress/result.
+- Seal curation when Apply begins; accurately handle success and partial errors.
+- Set default rebinding, show its impact, and preserve user-owned Figma items.
+
+**Exit:** the V3 apply contract is covered by pure tests and ready for a manual
+disposable-file walkthrough.
+
+### M5 — quality and removal audit
+
+- Complete keyboard/focus handling, 360×480 minimum layout, localized copy,
+  light/dark contrast, and reduced motion.
+- Render all states at 360, 420, and 920 px with mocked inventory, parser
+  success, parser failure, relay failure, preview, and Apply progress.
+- Remove unreachable manager modules, messages, settings fields, and tests only
+  after the V3 replacement is proven.
+
+**Exit:** no active document or source path treats archived manager behavior as
+V3 functionality.
+
+### M6 — human verification
+
+- Build and import the plugin into Figma desktop.
+- Run the V3 disposable-file walkthrough for all scan scopes, copy-paste,
+  Cerebras only with a human-operated relay/key, invalid reply, preview, Apply,
+  and a second scan.
+
+**Exit:** the human records pass/fail and decides whether the branch may merge.
+
+## 8. Acceptance matrix
+
+| Area | Required evidence |
+| --- | --- |
+| Parser | Valid complete reply; invalid JSON; unknown IDs; bad alias; invalid confidence; unsafe merge. |
+| Async safety | Superseded scan, cancelled scan, superseded preview, stale Apply response. |
+| Cerebras | Relay proxy payload and extractor unit tests; human-run live check only after approval. |
+| Document impact | Preview counts agree with Apply result on a disposable Figma file. |
+| Safety | No key in settings, storage, messages, logs, or exports; no UI `figma` import. |
+| Compatibility | One inline UI file; 360×480 layout; keyboard, contrast, light/dark, and reduced-motion checks. |
+
+## 9. Human gates
+
+Humans approve real provider calls, relay startup, any transport/domain change,
+the disposable Figma write walkthrough, publishing, remotes, pushes, and merge.
+Agents never request or handle a provider key.
+
+## 10. Definition of done
+
+V3 is complete when the four-phase AI-native flow works end to end; copy-paste
+and Cerebras both return strictly validated systems; the verdict exposes every
+merge and its effect; Apply is explicit and safe; the five automated gates pass;
+and the human Figma walkthrough passes. No manager feature remains active or
+required.
