@@ -217,7 +217,14 @@ export function App() {
               />
             ) : null}
             {phase === 'verdict' && draft ? (
-              <VerdictPhase draft={draft} preview={preview} onChange={setDraft} onBack={() => setPhase('consult')} onApply={startApply} />
+              <VerdictPhase
+                draft={draft}
+                inventory={scan.inventory}
+                preview={preview}
+                onChange={setDraft}
+                onBack={() => setPhase('consult')}
+                onApply={startApply}
+              />
             ) : null}
             {phase === 'apply' ? <ApplyPhase apply={apply} onStartOver={backToScan} onBackToVerdict={() => setPhase('verdict')} /> : null}
           </>

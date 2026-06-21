@@ -404,8 +404,7 @@ body {
 .swatch {
   display: grid;
   grid-template-columns: 20px 1fr;
-  grid-template-rows: auto auto;
-  align-items: center;
+  align-items: start;
   gap: 0 8px;
   padding: 8px;
   border: 1px solid var(--border);
@@ -414,11 +413,20 @@ body {
 }
 
 .swatch__chip {
-  grid-row: 1 / span 2;
+  grid-row: 1 / -1;
+  align-self: start;
   width: 20px;
   height: 20px;
   border-radius: 5px;
   border: 1px solid rgba(0, 0, 0, 0.12);
+}
+
+.swatch__evidence {
+  grid-column: 2;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
 }
 
 .swatch__name {
@@ -507,10 +515,23 @@ body {
   line-height: 1.2;
 }
 
-.specimen__spec {
+.specimen__meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
   flex-shrink: 0;
+  text-align: right;
+}
+
+.specimen__spec {
   color: var(--muted);
   font-size: 11px;
+}
+
+.specimen__evidence {
+  color: var(--muted);
+  font-size: 11px;
+  opacity: 0.85;
 }
 
 .merges {
@@ -661,4 +682,136 @@ body {
   min-height: 72px;
   font-family: inherit;
   font-size: 13px;
+}
+
+.keycolors {
+  display: grid;
+  gap: 8px;
+}
+
+.keycolor {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.keycolor__swatch {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: none;
+  cursor: pointer;
+}
+
+.keycolor__label {
+  flex: 1;
+}
+
+.keycolor__hint {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* Verdict tabs */
+.tabs {
+  display: flex;
+  gap: 2px;
+  border-bottom: 1px solid var(--border);
+}
+
+.tabs__btn {
+  position: relative;
+  padding: 8px 12px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.tabs__btn:hover {
+  color: var(--text);
+}
+
+.tabs__btn[data-active='true'] {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+.tabpanel {
+  display: block;
+}
+
+.vstack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* Summary: the "what the AI proposes" card */
+.proposal {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.proposal__line {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.proposal strong {
+  font-weight: 650;
+}
+
+/* Summary: palette strip */
+.strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.strip__chip {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+}
+
+/* Summary: type ramp preview */
+.ramp {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ramp__row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ramp__sample {
+  font-weight: 550;
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ramp__spec {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 11px;
 }

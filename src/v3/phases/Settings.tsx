@@ -5,6 +5,7 @@
 // App.updateSettings the moment it changes.
 
 import { NEUTRAL_FAMILIES, type Scale } from '../../core/naming'
+import type { KeyColors } from '../../shared/types'
 import type { V3Settings } from '../state/settings'
 
 interface SettingsPanelProps {
@@ -23,6 +24,12 @@ const THEME_OPTIONS: { id: V3Settings['theme']; label: string }[] = [
   { id: 'system', label: 'System' },
   { id: 'light', label: 'Light' },
   { id: 'dark', label: 'Dark' },
+]
+
+const KEY_COLOR_FIELDS: { id: keyof KeyColors; label: string }[] = [
+  { id: 'brand', label: 'Brand' },
+  { id: 'background', label: 'Background' },
+  { id: 'text', label: 'Text' },
 ]
 
 export function SettingsPanel({ settings, onChange, onClose }: SettingsPanelProps) {
@@ -79,6 +86,43 @@ export function SettingsPanel({ settings, onChange, onClose }: SettingsPanelProp
           spellCheck={false}
         />
       </label>
+
+      <div className="setting">
+        <span className="setting__label">Key colors</span>
+        <span className="setting__hint">Force these roles onto the nearest scanned color before the AI names them. Optional.</span>
+        <div className="keycolors">
+          {KEY_COLOR_FIELDS.map((field) => {
+            const value = settings.keyColors[field.id]
+            return (
+              <div key={field.id} className="keycolor">
+                <input
+                  type="color"
+                  className="keycolor__swatch"
+                  value={value ?? '#888888'}
+                  aria-label={`${field.label} key color`}
+                  onChange={(event) => onChange({ keyColors: { ...settings.keyColors, [field.id]: event.target.value } })}
+                />
+                <span className="keycolor__label">{field.label}</span>
+                {value ? (
+                  <button
+                    type="button"
+                    className="link"
+                    onClick={() => {
+                      const next = { ...settings.keyColors }
+                      delete next[field.id]
+                      onChange({ keyColors: next })
+                    }}
+                  >
+                    Clear
+                  </button>
+                ) : (
+                  <span className="keycolor__hint">not set</span>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      </div>
 
       <div className="setting">
         <span className="setting__label">Appearance</span>
