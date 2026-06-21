@@ -66,6 +66,7 @@ import {
   SNAPSHOT_STORAGE_KEY,
   type SnapshotStorage,
 } from '../src/core/snapshot'
+import { runV3ConsultChecks } from './v3-consult'
 import { runV3ParseChecks } from './v3-parse'
 import { runV3ScanChecks } from './v3-scan'
 import { estimateDocumentBindingImpact } from '../src/sandbox/apply'
@@ -3203,6 +3204,9 @@ const inv: Inventory = {
     'audit: flags uncovered scanned colors',
     auditSystem(system, orphanInv).some((f) => f.code === 'uncovered-colors'),
   )
+
+  // V3 Consult AI (M2): async, so it runs inside this IIFE before the report.
+  await runV3ConsultChecks(check)
 
   console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
   process.exit(failed === 0 ? 0 : 1)

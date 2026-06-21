@@ -3,7 +3,7 @@
 // later phases fill in across M2-M4.
 
 import { useEffect, useRef, useState } from 'react'
-import type { ScanScope } from '../shared/types'
+import type { DesignSystem, ScanScope } from '../shared/types'
 import { onPluginMessage, post } from './messaging'
 import { DEFAULT_V3_SETTINGS, migrateSettings, type V3Settings } from './state/settings'
 import { beginScan, cancelScan, initialScanState, isEmptyInventory, reduceScanMessage, type ScanState } from './state/scan'
@@ -18,6 +18,9 @@ export function App() {
   const [phase, setPhase] = useState<Phase>('scan')
   const [settings, setSettings] = useState<V3Settings>(DEFAULT_V3_SETTINGS)
   const [scan, setScan] = useState<ScanState>(initialScanState)
+  // The validated draft produced by Consult. Always a strictly parsed system,
+  // never the raw AI reply, so every later phase works from trusted data.
+  const [draft, setDraft] = useState<DesignSystem | null>(null)
   const [selectionCount, setSelectionCount] = useState<number | null>(null)
   // Mirror the latest scan state so the imperative scan/cancel handlers can read
   // the current generation without going stale in a closure.
@@ -62,7 +65,14 @@ export function App() {
 
   const backToScan = () => {
     setScan((prev) => ({ ...initialScanState, generation: prev.generation }))
+    setDraft(null)
     setPhase('scan')
+  }
+
+  // Consult hands up a validated system; hold it and move to the verdict.
+  const acceptSystem = (system: DesignSystem) => {
+    setDraft(system)
+    setPhase('verdict')
   }
 
   return (
@@ -79,8 +89,16 @@ export function App() {
         {phase === 'scan' ? (
           <ScanPhase scan={scan} selectionCount={selectionCount} lastScope={settings.lastScope} onScan={startScan} onCancel={stopScan} />
         ) : null}
-        {phase === 'consult' ? <ConsultPhase inventory={scan.inventory} onBack={backToScan} /> : null}
-        {phase === 'verdict' ? <VerdictPhase onBack={() => setPhase('consult')} /> : null}
+        {phase === 'consult' ? (
+          <ConsultPhase
+            inventory={scan.inventory}
+            initialProvider={settings.provider}
+            initialModel={settings.model}
+            onSystem={acceptSystem}
+            onBack={backToScan}
+          />
+        ) : null}
+        {phase === 'verdict' ? <VerdictPhase draft={draft} onBack={() => setPhase('consult')} /> : null}
         {phase === 'apply' ? <ApplyPhase /> : null}
       </main>
     </div>
