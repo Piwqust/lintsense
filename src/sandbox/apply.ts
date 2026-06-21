@@ -35,6 +35,18 @@ function rgbaHex(value: VariableValue | undefined): string | null {
     .padStart(2, '0')}`
 }
 
+/** RGBA for a primitive's stored 8-digit hex, with the alpha snapped to whole
+ *  percent. Color identity buckets, the `-a{pct}` name suffix, the cluster keys,
+ *  and the prompt's opacityPct all already use whole-percent opacity — but the
+ *  8-bit alpha byte does NOT: 0xA3 is 63.92%, not the 64% the name says. Writing
+ *  the raw byte makes Figma render (and then truncate) a long fraction like
+ *  "63.92156… %". Snapping the written value to pct/100 makes it match the name
+ *  and display cleanly; the shift is sub-1%, imperceptible in design. */
+export function primitiveRgba(hex: string): RGBA {
+  const { r, g, b, a } = hexToRgba(hex)
+  return { r, g, b, a: Math.round(a * 100) / 100 }
+}
+
 /** Resolve a collection's variable ids to a name->Variable map (async API). */
 async function variablesByName(ids: readonly string[]): Promise<Map<string, Variable>> {
   const vars = await Promise.all(ids.map((id) => figma.variables.getVariableByIdAsync(id)))
@@ -197,7 +209,7 @@ export async function applySystem(
       if (!created) {
         result.reusedManaged++
       }
-      v.setValueForMode(pMode, hexToRgba(prim.value))
+      v.setValueForMode(pMode, primitiveRgba(prim.value))
       v.hiddenFromPublishing = hidePrimitives
       v.description = markDesc(prim.pages, prim.name)
       colorVars.set(prim.name, v)

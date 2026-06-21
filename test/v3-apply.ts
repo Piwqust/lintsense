@@ -7,6 +7,7 @@
 import type { PluginToUI } from '../src/shared/messages'
 import type { ApplyResult } from '../src/shared/types'
 import { beginApply, initialApplyState, reduceApplyMessage } from '../src/v3/state/apply'
+import { primitiveRgba } from '../src/sandbox/apply'
 
 function applyResult(errors: string[] = []): ApplyResult {
   return {
@@ -75,4 +76,14 @@ export function runV3ApplyChecks(check: (name: string, cond: boolean, detail?: s
   const second = beginApply(done, 'fp2')
   check('v3 apply: a new apply advances the requestId', second.requestId === 2 && second.fingerprint === 'fp2')
   check('v3 apply: the first request result is now stale', reduceApplyMessage(second, resultMessage(1, 'fp1')).status === 'applying')
+
+  // Opacity is WRITTEN at whole-percent precision so the name (`-a64`) and the
+  // Figma value agree. The 8-bit alpha byte 0xA3 is 63.92%, which Figma would
+  // otherwise render and truncate to "63.… %"; primitiveRgba snaps it to 64%.
+  const a64 = primitiveRgba('#FFFFFFA3')
+  const rawByteAlpha = 0xa3 / 255 // 0.639215…, the long fraction that truncated
+  check('v3 apply: alpha byte 0xA3 snaps to whole-percent 0.64 (matches the -a64 name)', Math.abs(a64.a - 0.64) < 1e-9)
+  check('v3 apply: the snapped alpha is no longer the long byte fraction', Math.abs(a64.a - rawByteAlpha) > 1e-6)
+  check('v3 apply: a fully-opaque primitive keeps full alpha', primitiveRgba('#1A1A1A').a === 1)
+  check('v3 apply: primitiveRgba preserves the rgb triplet', a64.r === 1 && a64.g === 1 && a64.b === 1)
 }
