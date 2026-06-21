@@ -761,7 +761,7 @@ async function rebindPage(
       try {
         const segments = node.getStyledTextSegments(['fontName', 'fontSize'])
         // Load each distinct font once (Figma warns against repeat loads in a loop).
-        const fonts = new Map(segments.map((s) => [`${s.fontName.family} ${s.fontName.style}`, s.fontName]))
+        const fonts = new Map(segments.map((s) => [`${s.fontName.family}\u0000${s.fontName.style}`, s.fontName]))
         await Promise.all([...fonts.values()].map((f) => figma.loadFontAsync(f)))
         for (const seg of segments) {
           const styleId = pickTextStyle(tokenStyles, seg.fontName.family, seg.fontName.style, seg.fontSize)
