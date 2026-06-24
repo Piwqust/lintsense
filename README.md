@@ -2,9 +2,10 @@
 
 # LintSense
 
-### A focused design-system manager for Figma
+### Turn a Figma file's colors and type into a real design system — with AI
 
-Turn scattered colors and typography into a compact, reusable system of
+Scan a selection, page, or file. Let an AI name it, group it, and make the
+calls. Read a plain-language verdict, preview the impact, and apply it as
 **color Variables** and **literal Text Styles**.
 
 [![CI](https://github.com/Piwqust/lintsense/actions/workflows/ci.yml/badge.svg)](https://github.com/Piwqust/lintsense/actions/workflows/ci.yml)
@@ -13,214 +14,104 @@ Turn scattered colors and typography into a compact, reusable system of
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white)](tsconfig.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-111827.svg)](LICENSE)
 
-[Quick start](#quick-start) · [How it works](#how-it-works) ·
-[AI options](#ai-options) · [Architecture](#architecture) ·
-[Changelog](CHANGELOG.md)
+[**Quick start**](#quick-start) · [How it works](#how-it-works) ·
+[AI paths](#ai-paths) · [Project layout](#project-layout) ·
+[Safety](#safety) · [Docs](#docs)
 
 </div>
 
 ---
 
-## The short version
+## What it does
 
-LintSense scans a Figma file, finds repeated colors and text treatments, and
-helps a designer turn them into a smaller, safer design system.
+LintSense reads the raw colors and text styles already in your Figma file and
+turns them into a finished, named design system. An AI makes the design
+decisions — names, semantic roles, light/dark values, and safe merges — and you
+stay in control: every decision is shown with its reasoning, previewed against
+the document, and only written when you press **Apply**.
 
-It is deliberately opinionated:
+It is deliberately focused. LintSense is a short specialist engagement, not a
+sprawling design-system manager.
 
-| Domain | What LintSense creates |
+| LintSense creates | LintSense leaves alone |
 | --- | --- |
-| Color | Primitive and semantic Figma Variables, including Light and Dark modes |
-| Typography | Figma Text Styles with literal font values |
-| Spacing and radius | Nothing |
-| Shadows, effects, gradients | Nothing |
+| Color **Variables** — primitive scales + semantic roles, Light & Dark, opacity-aware | Spacing, radius, shadows, effects, gradient tokens |
+| Literal **Text Styles** — family, weight, size, line height, spacing, case | Variables for font family, weight, or size |
+| | Your own existing Variables and styles |
 
-Typography stays where designers actually use it: inside Text Styles. LintSense
-does **not** create Variables for font family, weight, size, line height, or
-letter spacing.
-
-> The core workflow is deterministic and works without AI. AI is an optional
-> reviewer for ambiguous naming decisions, never the authority that writes to
-> the document.
-
-## Why LintSense
-
-Design systems usually do not collapse because a team lacks tokens. They
-collapse because tokens multiply faster than anyone can understand them.
-
-LintSense is built around a different goal:
-
-> Coverage should grow faster than the number of managed colors and Text Styles.
-
-That means the plugin favors reuse, explains conflicts, limits uncontrolled
-growth, and shows only new drift after a system has been approved.
+> Colors live in Variables. Typography lives in Text Styles. LintSense never
+> creates Variables for fonts, spacing, or radii — and never touches items you
+> own.
 
 ## How it works
 
+A single linear flow, four steps:
+
 ```mermaid
 flowchart LR
-    A["Scan the Figma file"] --> B["Normalize colors and typography"]
-    B --> C["Build a compact local draft"]
-    C --> D["Review deviations and ambiguity"]
-    D --> E["Preview document impact"]
-    E --> F["Apply Variables and Text Styles"]
-    F --> G["Save an approved snapshot"]
-    G --> H["Report only new drift next time"]
+    A["1 · Scan"] --> B["2 · Consult AI"]
+    B --> C["3 · Review"]
+    C --> D["4 · Apply"]
 ```
 
-### 1. Scan
+### 1 · Scan
 
-Scan the current selection, page, or file. Hidden layers are skipped. LintSense
-collects colors, opacity, typography, usage counts, context, bindings, local
-Variables, and local Text Styles.
+Pick a **selection**, the current **page**, or the whole **file**. LintSense
+collects every color and text treatment with usage counts and context. Hidden
+layers are skipped, large scans can be cancelled, and a stale scan never
+replaces a newer one.
 
-Large scans can be cancelled. A cancelled or stale result never replaces the
-last valid inventory.
+### 2 · Consult AI
 
-### 2. Build
+LintSense builds a compact prompt from the scan and hands it to an AI to produce
+one design system. Two paths, [described below](#ai-paths) — both run the reply
+through the **same strict parser**, so a verdict is only ever built from
+validated data.
 
-The local engine clusters compatible values, preserves meaningful differences,
-and creates a draft immediately. No account, API key, or model is required.
+### 3 · Review
 
-### 3. Review
+Read the verdict in plain language: the proposed palette and type, every merge
+with its **reason and confidence**, and a dry-run of exactly what will change in
+the document. Toggle any merge off or rename a role — the change is reversible
+and re-previews instantly, working from an immutable validated base.
 
-The Refine workspace combines:
+### 4 · Apply
 
-- token health and coverage;
-- growth-policy findings;
-- a Deviation Inbox;
-- existing-library reconciliation;
-- reversible merge suggestions;
-- compact AI review for ambiguous semantic roles;
-- changes since the latest approved snapshot.
+Nothing is written until you apply. Then LintSense:
 
-### 4. Apply
+- creates or **reuses** matching LintSense-managed Variables and Text Styles;
+- optionally **rebinds** matching layers to the surviving token;
+- leaves user-owned items and unrelated content untouched; and
+- reports exactly what it created, reused, and rebound.
 
-Before writing anything, LintSense shows the expected impact. Apply then:
+## AI paths
 
-- creates or reuses color Variables;
-- creates or reuses literal Text Styles;
-- preserves same-named user-owned items;
-- gives managed conflicts stable `/lintsense` names;
-- optionally rebinds layers and local paint styles;
-- reports separate writing and rebinding progress.
+AI is required — it makes the design decisions — but how it runs is up to you.
+Both paths share one validation boundary, so an invalid or invented reply can
+never reach Review or Apply.
 
-### 5. Maintain
-
-Save an explicit local snapshot after approval. The next scan compares the
-current file with that baseline and highlights only new or changed raw values,
-token-count trends, and policy exceptions.
-
-## Core capabilities
-
-### Compact color system
-
-- Primitive color Variables arranged into predictable scales.
-- Semantic aliases such as `brand/primary`, `text/default`, and
-  `background/canvas`.
-- Light and Dark modes in one semantic collection.
-- Opacity-aware tokens: an opaque color and its 60% version stay distinct.
-- WCAG contrast checks for semantic text roles.
-- DTCG export with semantic color aliases.
-
-### Typography without Variable sprawl
-
-- Literal Figma Text Styles.
-- Font family, style, weight, size, line height, letter spacing, case, and
-  decoration are preserved.
-- Consolidation never crosses incompatible family, weight, italic, case, or
-  decoration boundaries.
-- Near-size suggestions remain reversible and are accepted only when their
-  typography structure is compatible.
-- DTCG typography exports literal values without `primitive.font.*` aliases.
-
-### Deviation Inbox
-
-The Inbox turns repeated scans into a manageable review queue:
-
-- uncovered colors and text treatments;
-- unbound layers;
-- duplicate or unsupported semantic roles;
-- unused LintSense-managed items;
-- missing Dark-mode targets;
-- policy-limit warnings.
-
-Each item includes evidence and impact. A designer can accept, map, merge,
-review, ignore, or approve a reasoned exception. Ignored items return only when
-their evidence changes.
-
-### Existing-system reconciliation
-
-LintSense manages the library that is already in the file instead of blindly
-creating another one.
-
-- Exact compatible user-owned items may be reused without modification.
-- Same-named user-owned conflicts are never overwritten.
-- Existing LintSense-managed items are reused by canonical identity.
-- Repeated Apply does not create suffix chains.
-- Managed items missing from the new draft are marked deprecated, not deleted.
-
-### Controlled growth
-
-Projects can set explicit limits for:
-
-- primitive colors;
-- semantic color roles;
-- steps inside a color family;
-- Text Styles;
-- allowed semantic vocabulary.
-
-Limits create findings, not destructive actions. Exceptions require a written
-reason and affect only the matching policy finding.
-
-### Safe cleanup
-
-Old typography Variables can be removed only through a separate cleanup flow:
-
-1. preview candidates;
-2. enable explicit confirmation;
-3. run cleanup;
-4. inspect removed, skipped, and failed counts.
-
-Cleanup accepts only Variables carrying both a LintSense marker and a known
-legacy `font/*` prefix. Similar user-owned Variables are outside its scope.
-
-## AI options
-
-AI is optional and intentionally narrow. The recommended lightweight paths are:
-
-| Path | Network | Best use |
+| Path | Network | Best for |
 | --- | --- | --- |
-| Instant Draft | None | Full deterministic workflow |
-| Copy-paste | None from the plugin | Review with any available chat model |
-| Local OpenAI-compatible | Loopback only | GPT-OSS 120B, Ollama, or LM Studio |
+| **Copy & paste** | None from the plugin | Any chat model you already use — copy the prompt, paste the reply |
+| **Cerebras** | Loopback relay only | A live, in-plugin generation |
 
-The compact reviewer sends only unresolved semantic clusters, up to two short
-context samples, usage counts, and an allowlist of valid targets. It does not
-send the full document or the typography inventory.
+- **Copy & paste** asks for no key and makes no network request. LintSense
+  copies a ready-made prompt; you paste the model's JSON reply back in.
+- **Cerebras** runs a live generation through the bundled loopback relay. Start
+  it with `node relay/index.js` from the repo before generating.
 
-Responses pass a shared parser and deterministic validator. Invented roles,
-duplicate decisions, invalid confidence values, and unsafe actions are rejected.
-Unchanged decisions are cached by fingerprint.
-
-LintSense also retains the existing optional provider integrations:
-
-| Provider | Connection |
-| --- | --- |
-| Anthropic | Direct opt-in request |
-| OpenAI, Cerebras, Gemini, Groq, xAI, DeepSeek, OpenRouter | Bundled fixed loopback relay |
-| Ollama | `http://localhost:11434` |
-| LM Studio | `http://localhost:1234` |
-
-Credentials live only in the open plugin session. Hosted providers use the
-zero-dependency relay described in [`relay/README.md`](relay/README.md).
+Your API key lives **only in the open plugin session** — it is never saved,
+logged, exported, or sent anywhere but the provider through the local relay.
+The request/parse/error contract is provider-agnostic, so additional providers
+can be added behind the same boundary. See [`relay/README.md`](relay/README.md)
+for the relay's allowlisted, zero-dependency design.
 
 ## Quick start
 
 ### Requirements
 
-- Node.js 20
-- Figma Desktop
+- **Node.js 20**
+- **Figma Desktop**
 
 ### Build
 
@@ -236,113 +127,97 @@ npm run build
 3. Select [`manifest.json`](manifest.json).
 4. Run **LintSense** from **Plugins → Development**.
 
-### Development
+### Develop
 
 ```bash
-npm run watch
+npm run watch          # rebuild dist/ui.html + dist/code.js on change
+node relay/index.js    # optional: only for the live Cerebras path
 ```
 
-The watcher rebuilds the sandbox and UI bundle. Reload the development plugin in
-Figma after a change.
+Reload the development plugin in Figma after each rebuild.
 
 ## Quality checks
 
 ```bash
-npm run typecheck
-npm run lint
-npm run format:check
-npm test
-npm run build
+npm run typecheck      # tsc --noEmit, strict
+npm run lint           # eslint
+npm run format:check   # prettier
+npm test               # pure-logic regression suite
+npm run build          # production bundle
 ```
 
-CI runs type checking, linting, tests, and a production build for every pull
-request. Pure logic is covered outside Figma; document-writing behavior still
-requires the disposable-file walkthrough before release approval.
+CI runs all of these on every pull request. Pure logic is fully covered outside
+Figma; behavior that writes to a real document is verified through the
+[disposable-file walkthrough](docs/walkthroughs/v3-ai-native.md) before release.
 
-## Architecture
+## Project layout
 
-LintSense uses Figma's standard two-context plugin model.
+LintSense uses Figma's two-context model: a sandbox with `figma` access and a
+sandboxed React UI that talks to it over a typed `postMessage` contract.
 
 ```mermaid
 flowchart TB
-    subgraph Figma["Figma sandbox"]
-        Router["src/code.ts"]
-        Extract["Inventory extraction"]
-        Apply["Variables, styles, rebinding"]
-        Cleanup["Confirmed legacy cleanup"]
+    subgraph Sandbox["Figma sandbox · src/code.ts"]
+        Extract["extract — document → inventory"]
+        Apply["apply — Variables, styles, rebinding"]
     end
-
-    subgraph UI["React UI iframe"]
-        Review["Review and Refine"]
-        Inbox["Deviation Inbox"]
-        AI["Optional AI client"]
-        History["Snapshots and drift"]
+    subgraph UI["React UI · src/v3"]
+        Phases["Scan · Consult · Review · Apply"]
+        AIc["AI client + strict parser"]
     end
-
-    subgraph Core["Pure TypeScript core"]
-        Normalize["Clustering and normalization"]
-        Policy["Policy and reconciliation"]
-        Merge["Merge safety and replay"]
-        Export["Audit, snapshots, DTCG export"]
+    subgraph Core["Pure core · src/core"]
+        Logic["color · cluster · merge · naming · prompt"]
     end
-
-    Figma <--> |"typed postMessage contract"| UI
+    UI <-->|"typed postMessage"| Sandbox
     UI --> Core
-    Figma --> Core
+    Sandbox --> Core
 ```
 
 | Path | Responsibility |
 | --- | --- |
-| `src/code.ts` | Sandbox message router |
-| `src/sandbox/extract.ts` | Figma document to normalized inventory |
-| `src/sandbox/apply.ts` | Variables, Text Styles, and layer rebinding |
-| `src/sandbox/cleanup.ts` | Confirmed legacy typography cleanup |
-| `src/core/deviations.ts` | Unified Deviation Inbox |
-| `src/core/library.ts` | Existing-library reconciliation |
-| `src/core/continuous.ts` | Snapshot baseline and delta-only drift |
-| `src/core/policy.ts` | Growth budgets and reasoned exceptions |
-| `src/core/aiReview.ts` | Compact allowlisted AI review |
-| `src/core/merge.ts` | Deterministic merge preview, apply, and undo |
-| `src/core/snapshot.ts` | Local history, retention, and diffs |
-| `src/core/export.ts` | DTCG export |
-| `src/ui.tsx` | Main React workflow |
-| `src/shared/` | Shared types and message contracts |
-| `test/sanity.ts` | Pure-logic regression suite |
+| `src/code.ts` | Sandbox entry — the only context with `figma` access; routes messages |
+| `src/sandbox/extract.ts` | Figma document → normalized inventory |
+| `src/sandbox/apply.ts` | Create/reuse Variables & Text Styles, rebind layers, preview impact |
+| `src/core/color.ts` | OKLCH conversion, ΔE2000 distance, WCAG contrast |
+| `src/core/cluster.ts` · `normalize.ts` | Perceptual clustering and normalization |
+| `src/core/heuristic.ts` · `naming.ts` | Deterministic baseline system and token naming |
+| `src/core/merge.ts` | Reversible merge replay + system fingerprinting |
+| `src/core/prompt.ts` · `validate.ts` | Prompt builder, strict `parseSystem`, name validation |
+| `src/core/ai.ts` | Provider request builders/extractors + relay transport |
+| `src/shared/` | Shared types and the typed message contract |
+| `src/ui.tsx` → `src/v3/` | UI iframe entry and the four-phase app |
+| `src/v3/phases/` | Scan · Consult · Verdict (Review) · Apply · Settings |
+| `src/v3/state/` · `ai/` | Per-phase state with stale-result guards; prompt/parse/refine/Cerebras |
+| `relay/` | Zero-dependency loopback relay for hosted providers |
+| `test/` | Pure-logic regression suite (`sanity.ts` + `v3-*.ts`) |
 
-## Safety model
+## Safety
 
 | Risk | Protection |
 | --- | --- |
-| User-owned Variable or style overwritten | Ownership and compatibility checks before reuse |
-| Duplicate managed items after reapply | Stable canonical markers and deterministic conflict names |
-| AI invents a token | Allowlisted targets and schema validation |
-| Cancelled scan replaces valid state | Generation IDs and stale-result rejection |
-| Cleanup removes user data | Marker + legacy-prefix checks, preview, confirmation, revalidation |
-| Token system grows silently | Budgets, vocabulary checks, Inbox findings, snapshot trends |
-| Credentials leak into storage | Session-only provider credentials |
+| A user-owned Variable or style is overwritten | Ownership + compatibility checks before any reuse |
+| The AI invents a token or role | Strict schema parser + allowlisted targets; invalid replies are rejected |
+| A credential leaks into storage | Keys live only in session memory — never persisted, logged, or messaged |
+| A cancelled or stale async result lands | Generation / nonce / request-ID / fingerprint guards on every phase |
+| The UI reaches the document directly | UI has no `figma` access; all writes go through the sandbox |
+| Apply does something you didn't expect | Dry-run preview + explicit Apply gate; writes seal once Apply begins |
 
-## Current status
+## Docs
 
-The Design System Manager implementation and automated verification are
-complete on the feature branch. The remaining release gate is the documented
-manual walkthrough in a disposable Figma file:
+- [Product brief](docs/project/brief.md) — what V3 is and isn't
+- [Implementation plan](docs/project/ai-native-rebuild-plan.md)
+- [Decision log](docs/project/decision-log.md)
+- [Disposable-file walkthrough](docs/walkthroughs/v3-ai-native.md) — the manual release gate
+- [Changelog](CHANGELOG.md)
+- Historical material lives in [`docs/archive/`](docs/archive/)
 
-- [`features/07-design-system-manager-fast-core.md`](features/07-design-system-manager-fast-core.md)
-- [`docs/walkthroughs/feature-07-design-system-manager-fast-core.md`](docs/walkthroughs/feature-07-design-system-manager-fast-core.md)
-- [`CHANGELOG.md`](CHANGELOG.md)
+## Status
 
-## Known limits
-
-- Only color and typography are managed.
-- Gradients are scanned for color evidence but are not published as gradient
-  tokens.
-- Theme support is Light and Dark; Figma plans limited to one mode fall back to
-  Light only.
-- DTCG export currently emits the Light semantic mode.
-- Snapshot history is local to the current Figma installation, capped at ten,
-  and is not a cloud backup.
-- Real Figma writes and live provider calls cannot be fully covered by the
-  pure-logic test suite.
+The **V3 AI-native** build is feature-complete with all automated checks green
+(typecheck, lint, format, pure-logic tests, and production build). The remaining
+release gate is the human-operated
+[disposable-file Figma walkthrough](docs/walkthroughs/v3-ai-native.md), which
+covers real document writes and live provider calls that automated tests cannot.
 
 ## License
 
@@ -351,6 +226,6 @@ Released under the [MIT License](LICENSE).
 <div align="center">
 
 Built for designers who want fewer tokens, clearer decisions, and a system that
-stays understandable after the first cleanup.
+still makes sense after the first cleanup.
 
 </div>
