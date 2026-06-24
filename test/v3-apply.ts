@@ -7,7 +7,7 @@
 import type { PluginToUI } from '../src/shared/messages'
 import type { ApplyResult } from '../src/shared/types'
 import { beginApply, initialApplyState, reduceApplyMessage } from '../src/v3/state/apply'
-import { primitiveRgba } from '../src/sandbox/apply'
+import { chooseBind, primitiveRgba, uniqueManagedName } from '../src/sandbox/apply'
 
 function applyResult(errors: string[] = []): ApplyResult {
   return {
@@ -86,4 +86,33 @@ export function runV3ApplyChecks(check: (name: string, cond: boolean, detail?: s
   check('v3 apply: the snapped alpha is no longer the long byte fraction', Math.abs(a64.a - rawByteAlpha) > 1e-6)
   check('v3 apply: a fully-opaque primitive keeps full alpha', primitiveRgba('#1A1A1A').a === 1)
   check('v3 apply: primitiveRgba preserves the rgb triplet', a64.r === 1 && a64.g === 1 && a64.b === 1)
+
+  // chooseBind: every solid gets a token, appearance-preserving, with no decimals.
+  const prims = [
+    { hex: '#ffffff', alpha: 1 },
+    { hex: '#ffffff', alpha: 0.4 },
+    { hex: '#000000', alpha: 1 },
+  ]
+  // A transparent layer whose alpha matches a transparent token binds to it and the
+  // layer opacity is neutralized (the token carries the transparency).
+  const onScale = chooseBind(prims, '#ffffff', 0.4, 3)
+  check('v3 apply: a matching transparent token neutralizes the layer opacity', !!onScale && onScale.index === 1 && onScale.opacity === 1)
+  // An off-scale transparent layer (30.2%) has no alpha-matched token, so it falls
+  // back to the OPAQUE token of the same hue and keeps its opacity, rounded whole.
+  const offScale = chooseBind(prims, '#ffffff', 0.302, 3)
+  check('v3 apply: an off-scale opacity binds to the opaque token', !!offScale && offScale.index === 0)
+  check('v3 apply: the kept layer opacity is rounded to a whole percent', !!offScale && offScale.opacity === 0.3)
+  // An opaque layer binds to the opaque token with its opacity untouched.
+  const opaque = chooseBind(prims, '#ffffff', 1, 3)
+  check('v3 apply: an opaque layer binds without touching its opacity', !!opaque && opaque.index === 0 && opaque.opacity === 1)
+  // No hue close enough → no bind (rather than a wrong color).
+  check('v3 apply: a hue with no near token is not bound', chooseBind([{ hex: '#ff0000', alpha: 1 }], '#00ff00', 1, 3) === null)
+
+  // uniqueManagedName disambiguates with a plain numeric suffix — never the project
+  // name — so a collision with a user-owned variable cannot pollute the token name.
+  const taken = new Set(['text/inner'])
+  const firstName = uniqueManagedName('text/inner', taken)
+  const secondName = uniqueManagedName('text/inner', taken)
+  check('v3 apply: a name collision disambiguates numerically', firstName === 'text/inner-2' && secondName === 'text/inner-3')
+  check('v3 apply: a disambiguated name carries no project name', !/lintsense/i.test(firstName))
 }

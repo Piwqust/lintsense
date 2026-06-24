@@ -3,7 +3,7 @@
 // AI can name a value by WHERE it sits, not just its hue/size. The figma-walking
 // part lives in the sandbox (human-tested); these checks pin the decisions.
 
-import { archetypeFromNames, rankTags, structuralColorRole, type ColorPlacementFacts } from '../src/core/placement'
+import { archetypeFromNames, rankTags, structuralColorRole, surfaceTags, type ColorPlacementFacts } from '../src/core/placement'
 
 const facts = (over: Partial<ColorPlacementFacts>): ColorPlacementFacts => ({
   paintRole: 'fill',
@@ -52,4 +52,14 @@ export function runV3PlacementChecks(check: (name: string, cond: boolean, detail
   )
   check('v3 placement: rankTags ignores empty strings', JSON.stringify(rankTags(['', 'x', ''])) === JSON.stringify(['x']))
   check('v3 placement: rankTags honors the keep limit', JSON.stringify(rankTags(['a', 'b', 'c'], 1)) === JSON.stringify(['a']))
+
+  // --- surfaceTags: what a text sits on, for naming on-* text roles ---------
+  check('v3 placement: a near-black surface is dark', JSON.stringify(surfaceTags('#111111')) === JSON.stringify(['dark']))
+  check('v3 placement: a white surface is light', JSON.stringify(surfaceTags('#ffffff')) === JSON.stringify(['light']))
+  check('v3 placement: a saturated surface is tagged brand', surfaceTags('#2d6cdf').includes('brand'))
+  check('v3 placement: a mid grey surface is not brand', !surfaceTags('#808080').includes('brand'))
+  check(
+    'v3 placement: a dark saturated surface is both dark and brand',
+    surfaceTags('#0a1a4f').includes('dark') && surfaceTags('#0a1a4f').includes('brand'),
+  )
 }

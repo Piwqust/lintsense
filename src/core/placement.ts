@@ -6,6 +6,8 @@
 // name a value by purpose even when the layer name is generic ("Rectangle 5"), and
 // let it explain why one role fits the placement better than another.
 
+import { hexToOklch } from './color'
+
 /** The structural job a single paint does, inferred from the node's geometry. */
 export type StructuralRole = 'background' | 'surface' | 'border' | 'text' | 'icon' | 'fill'
 
@@ -101,4 +103,20 @@ export function rankTags(tags: readonly string[], keep = 2): string[] {
     if (!firstSeen.has(t)) firstSeen.set(t, i)
   })
   return [...counts.keys()].sort((a, b) => counts.get(b)! - counts.get(a)! || firstSeen.get(a)! - firstSeen.get(b)!).slice(0, keep)
+}
+
+/**
+ * Classify the SURFACE a text sits on, so the model (and the deterministic net) can
+ * name on-* text roles by what is behind the text rather than by the text's own hue.
+ * Returns the surface tone ('dark' | 'light') plus 'brand' when the surface is a
+ * saturated, non-neutral color — so white text on a dark blue button reads as
+ * on:dark/brand → text/on-brand, while white text on a near-black card reads as
+ * on:dark → text/on-inverse. The 0.04 chroma cut matches the neutral threshold used
+ * elsewhere (heuristic/naming), and 0.5 OKLCH lightness splits dark from light.
+ */
+export function surfaceTags(bgHex: string): string[] {
+  const { l, c } = hexToOklch(bgHex)
+  const tags = [l < 0.5 ? 'dark' : 'light']
+  if (c >= 0.04) tags.push('brand')
+  return tags
 }

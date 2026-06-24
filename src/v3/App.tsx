@@ -99,14 +99,6 @@ export function App() {
     })
   }, [phase, draft, settings.rebindLayers])
 
-  // Apply the chosen theme by setting a data-theme attribute the stylesheet keys
-  // off; 'system' removes it so the prefers-color-scheme media query governs.
-  useEffect(() => {
-    const root = document.documentElement
-    if (settings.theme === 'system') root.removeAttribute('data-theme')
-    else root.setAttribute('data-theme', settings.theme)
-  }, [settings.theme])
-
   // The naming + key-color knobs the Consult prompt folds in. Memoized on the
   // primitive fields so Consult doesn't re-cluster on unrelated renders.
   const promptOptions = useMemo<SystemPromptOptions>(

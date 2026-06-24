@@ -20,12 +20,6 @@ const SCALE_OPTIONS: { id: Scale; label: string; hint: string }[] = [
   { id: 'radix', label: 'Radix', hint: '1–12' },
 ]
 
-const THEME_OPTIONS: { id: V3Settings['theme']; label: string }[] = [
-  { id: 'system', label: 'System' },
-  { id: 'light', label: 'Light' },
-  { id: 'dark', label: 'Dark' },
-]
-
 const KEY_COLOR_FIELDS: { id: keyof KeyColors; label: string }[] = [
   { id: 'brand', label: 'Brand' },
   { id: 'background', label: 'Background' },
@@ -135,79 +129,50 @@ export function SettingsPanel({ settings, onChange, onClose }: SettingsPanelProp
           <div className="settingGroup">
             <h2 className="settingGroup__title">Cleanup</h2>
 
-            <label className="setting setting--row">
+            <label className="setting setting--check">
+              <input
+                type="checkbox"
+                checked={settings.snapSizes}
+                aria-label="Snap font sizes to a scale"
+                onChange={(event) => onChange({ snapSizes: event.target.checked })}
+              />
               <span className="setting__text">
                 <span className="setting__label">Snap font sizes to a scale</span>
                 <span className="setting__hint">
                   Round sizes onto a clean ramp (16, 18, 20…) so the system never carries off-scale values like 15/17/19.
                 </span>
               </span>
-              <span className="switch">
-                <input
-                  type="checkbox"
-                  checked={settings.snapSizes}
-                  aria-label="Snap font sizes to a scale"
-                  onChange={(event) => onChange({ snapSizes: event.target.checked })}
-                />
-                <span className="switch__track" />
-              </span>
             </label>
 
-            <label className="setting setting--row">
+            <label className="setting setting--check">
+              <input
+                type="checkbox"
+                checked={settings.correctRoles}
+                aria-label="Fix color roles from placement"
+                onChange={(event) => onChange({ correctRoles: event.target.checked })}
+              />
               <span className="setting__text">
                 <span className="setting__label">Fix color roles from placement</span>
                 <span className="setting__hint">
                   Correct a color named for the wrong job — a text color labelled “background”, and the reverse.
                 </span>
               </span>
-              <span className="switch">
-                <input
-                  type="checkbox"
-                  checked={settings.correctRoles}
-                  aria-label="Fix color roles from placement"
-                  onChange={(event) => onChange({ correctRoles: event.target.checked })}
-                />
-                <span className="switch__track" />
-              </span>
             </label>
           </div>
 
           <div className="settingGroup">
-            <h2 className="settingGroup__title">Appearance</h2>
+            <h2 className="settingGroup__title">Behavior</h2>
 
-            <div className="setting">
-              <span className="setting__label">Theme</span>
-              <span className="setting__hint">System follows Figma's light or dark theme.</span>
-              <div className="segmented segmented--full" role="tablist" aria-label="Theme">
-                {THEME_OPTIONS.map((option) => (
-                  <button
-                    key={option.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={settings.theme === option.id}
-                    className="segmented__btn"
-                    data-active={settings.theme === option.id}
-                    onClick={() => onChange({ theme: option.id })}
-                  >
-                    {option.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <label className="setting setting--row">
+            <label className="setting setting--check">
+              <input
+                type="checkbox"
+                checked={settings.rebindLayers}
+                aria-label="Rebind layers on apply"
+                onChange={(event) => onChange({ rebindLayers: event.target.checked })}
+              />
               <span className="setting__text">
                 <span className="setting__label">Rebind layers on apply</span>
                 <span className="setting__hint">Point matching layers at the new tokens.</span>
-              </span>
-              <span className="switch">
-                <input
-                  type="checkbox"
-                  checked={settings.rebindLayers}
-                  aria-label="Rebind layers on apply"
-                  onChange={(event) => onChange({ rebindLayers: event.target.checked })}
-                />
-                <span className="switch__track" />
               </span>
             </label>
           </div>

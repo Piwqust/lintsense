@@ -13,7 +13,7 @@ import type {
   RawTextToken,
   ScanScope,
 } from '../shared/types'
-import { archetypeFromNames, rankTags, structuralColorRole, type ColorPlacementFacts } from '../core/placement'
+import { archetypeFromNames, rankTags, structuralColorRole, surfaceTags, type ColorPlacementFacts } from '../core/placement'
 
 const MANAGED_MARK = 'LintSense'
 
@@ -115,6 +115,9 @@ interface NodePlacement {
   bigArea: boolean
   archetype: string | undefined
   nearText: string
+  /** For a TEXT node, the opaque hex of the nearest ancestor surface behind it
+   *  ('' when none) — the decisive context for naming on-* text roles. */
+  surface: string
 }
 
 function nodeArea(node: BaseNode): number {
@@ -160,6 +163,25 @@ function nearbyLabel(node: BaseNode): string {
   return ''
 }
 
+// The opaque hex of the nearest ancestor surface behind a node: the first visible
+// SOLID fill found walking up toward (not including) the page. This is the surface a
+// text sits on, the decisive signal for naming on-* text roles. Bounded and
+// best-effort; '' when nothing fills the background.
+function nearestSurfaceHex(node: BaseNode): string {
+  let n: BaseNode | null = node.parent
+  let hops = 0
+  while (n && n.type !== 'PAGE' && n.type !== 'DOCUMENT' && hops < 10) {
+    if ('fills' in n && Array.isArray((n as GeometryMixin).fills)) {
+      for (const paint of (n as GeometryMixin).fills as readonly Paint[]) {
+        if (paint.type === 'SOLID' && paint.visible !== false) return rgbToHex(paint.color)
+      }
+    }
+    n = n.parent
+    hops++
+  }
+  return ''
+}
+
 function placementOf(node: BaseNode): NodePlacement {
   return {
     nodeType: node.type,
@@ -168,6 +190,8 @@ function placementOf(node: BaseNode): NodePlacement {
     bigArea: nodeArea(node) >= BIG_AREA,
     archetype: archetypeFromNames(ancestorNames(node)),
     nearText: nearbyLabel(node),
+    // Only text needs its surrounding surface; skip the walk for everything else.
+    surface: node.type === 'TEXT' ? nearestSurfaceHex(node) : '',
   }
 }
 
@@ -223,6 +247,7 @@ export async function extractInventory(
         contexts: [],
         roles: [],
         nearText: [],
+        onSurface: [],
         pages: [],
       }
       colorMap.set(key, entry)
@@ -242,6 +267,9 @@ export async function extractInventory(
     }
     entry.roles!.push(structuralColorRole(facts))
     if (role !== 'text' && placement.nearText) pushUnique(entry.nearText!, placement.nearText, 2)
+    // A text paint's surface is its naming context: record the tone/brand of what it
+    // sits on so a white text used on many dark surfaces ranks as on:dark.
+    if (role === 'text' && placement.surface) for (const tag of surfaceTags(placement.surface)) entry.onSurface!.push(tag)
     pushUnique(entry.pages!, activePage, 12)
   }
 
@@ -457,6 +485,10 @@ export async function extractInventory(
     // nearText needs no ranking — it is already deduped and capped at 2 at push
     // time; just collapse the empty case back to undefined (optional shape).
     if (color.nearText && color.nearText.length === 0) color.nearText = undefined
+    // Surface tags rank the same way roles do: the dominant tone/brand of the
+    // surfaces a text sits on, folded to the couple worth sending to the model.
+    const surfaces = rankTags(color.onSurface ?? [], 2)
+    color.onSurface = surfaces.length ? surfaces : undefined
   }
   for (const token of type) {
     const ranked = rankTags(token.roles ?? [], 2)

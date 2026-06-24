@@ -145,6 +145,10 @@ export interface RawColor {
   // value actually lives, not just by its hue.
   roles?: string[]
   nearText?: string[] // representative nearby/contained text labels
+  // For a TEXT color, the surface it sits on, ranked: 'dark'/'light' tone plus
+  // 'brand' for a saturated surface. The decisive signal for naming on-* text roles
+  // (white text on:dark → text/on-inverse, on:brand → text/on-brand).
+  onSurface?: string[]
   pages?: string[] // page names where it appears (set during extraction)
 }
 

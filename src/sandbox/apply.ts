@@ -2,7 +2,7 @@
 // and literal text styles. Typography axes remain internal analysis data and are
 // never published as Figma Variables.
 
-import { hexAlpha, hexToRgba, nearestColorIndex } from '../core/color'
+import { deltaE2000, hexAlpha, hexToRgba, nearestColorIndex } from '../core/color'
 import type { ApplyOptions, ApplyProgress, ApplyResult, DesignSystem, MergeDocumentImpact, PreviewResult, TextToken } from '../shared/types'
 
 function rgbToHex(c: RGB): string {
@@ -17,10 +17,14 @@ function errMsg(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
-function uniqueManagedName(base: string, taken: Set<string>): string {
-  let candidate = `${base}/lintsense`
-  let suffix = 2
-  while (taken.has(candidate)) candidate = `${base}/lintsense-${suffix++}`
+// Disambiguate a managed token whose name collides with a USER-owned variable of the
+// same name: append a plain numeric suffix (text/inner -> text/inner-2). The managed
+// marker lives in the description (markDesc/isOurs), never in the visible name, so a
+// token name never carries the plugin/project name.
+export function uniqueManagedName(base: string, taken: Set<string>): string {
+  let n = 2
+  let candidate = `${base}-${n}`
+  while (taken.has(candidate)) candidate = `${base}-${++n}`
   taken.add(candidate)
   return candidate
 }
@@ -598,9 +602,39 @@ interface PrimEntry {
   alpha: number // the token's opacity (0..1), so we don't bind a 60% token to a 100% fill
 }
 
-function nearestPrimitive(prims: PrimEntry[], hex: string, threshold: number, alpha: number): PrimEntry | undefined {
-  const i = nearestColorIndex(prims, hex, alpha, threshold)
-  return i === -1 ? undefined : prims[i]
+export interface BindChoice {
+  index: number // index into the candidate list to bind to
+  opacity: number // the opacity to write on the paint after binding
+}
+
+/** Decide how to bind a solid paint to a color token, appearance-preserving:
+ *  (1) prefer the token matching BOTH hue and the layer's alpha — it carries the
+ *  transparency, so the layer's opacity is neutralized to 1; (2) failing that (the
+ *  layer sits at an opacity off the consolidated scale, e.g. 30.2%), fall back to
+ *  the OPAQUE token of the same hue and KEEP the layer's own opacity, rounded to a
+ *  whole percent so it never shows a 30.2% decimal again. This is what gives every
+ *  solid a token even when its exact opacity has no token. Returns the chosen index
+ *  and the opacity to write, or null when no hue is close enough. Pure. */
+export function chooseBind(
+  prims: readonly { hex: string; alpha: number }[],
+  hex: string,
+  opacity: number,
+  threshold: number,
+): BindChoice | null {
+  const exact = nearestColorIndex(prims, hex, opacity, threshold)
+  if (exact !== -1) return { index: exact, opacity: prims[exact].alpha < 1 ? 1 : opacity }
+  let best = -1
+  let bestD = Infinity
+  for (let i = 0; i < prims.length; i++) {
+    if (prims[i].alpha < 0.999) continue // opaque tokens only on the fallback
+    const d = deltaE2000(hex, prims[i].hex)
+    if (d <= threshold && d < bestD) {
+      bestD = d
+      best = i
+    }
+  }
+  if (best === -1) return null
+  return { index: best, opacity: Math.round(opacity * 100) / 100 }
 }
 
 /** Bind a paint's solid color to the nearest color variable, returning the
@@ -611,15 +645,12 @@ function nearestPrimitive(prims: PrimEntry[], hex: string, threshold: number, al
  *  Colors already bound to a variable are left as-is. */
 function bindPaint(paint: Paint, prims: PrimEntry[], threshold: number): { paint: Paint; count: number } {
   if (paint.type === 'SOLID' && paint.visible !== false && !paint.boundVariables?.color) {
-    const best = nearestPrimitive(prims, rgbToHex(paint.color), threshold, paint.opacity ?? 1)
-    if (best) {
-      const bound = figma.variables.setBoundVariableForPaint(paint, 'color', best.v)
-      // A COLOR variable's value is RGBA — its alpha IS the token's transparency.
-      // Figma multiplies the paint's own `opacity` on top of that alpha, so a 60%
-      // layer bound to a 60% token would render at 0.36. The variable is the single
-      // source of truth for a transparent token, so neutralize the paint's opacity.
-      // (Opaque tokens keep the layer's opacity untouched — no behavior change.)
-      const fixed = best.alpha < 1 && bound.type === 'SOLID' ? { ...bound, opacity: 1 } : bound
+    const choice = chooseBind(prims, rgbToHex(paint.color), paint.opacity ?? 1, threshold)
+    if (choice) {
+      const bound = figma.variables.setBoundVariableForPaint(paint, 'color', prims[choice.index].v)
+      // Neutralize the layer opacity when a transparent token carries the alpha;
+      // for the opaque fallback, write the rounded layer opacity (kills decimals).
+      const fixed = bound.type === 'SOLID' && bound.opacity !== choice.opacity ? { ...bound, opacity: choice.opacity } : bound
       return { paint: fixed, count: 1 }
     }
   }

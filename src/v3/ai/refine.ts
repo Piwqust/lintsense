@@ -7,7 +7,10 @@
 // then ADDS reversible merge suggestions — it never folds anything itself, so the
 // base stays trustworthy and every merge is still the user's to accept.
 
+import { hexToOklch } from '../../core/color'
 import { withLocalMergeSuggestions } from '../../core/heuristic'
+import { normalizeSystem } from '../../core/normalize'
+import { rankTags } from '../../core/placement'
 import type { DesignSystem, Inventory } from '../../shared/types'
 import { colorEvidence, colorIndex } from '../state/summary'
 
@@ -114,36 +117,63 @@ function uniqueRoleName(name: string, used: Set<string>): string {
   return out
 }
 
-/** Conservative role correction. When a color is painted dominantly on TEXT it
- *  must not be named a background/surface role, and a color painted dominantly on
- *  a BACKGROUND/SURFACE must not be named a text role. Only these hard structural
- *  contradictions are fixed (the exact bug: a text color called "background");
- *  brand/feedback/accent/border/icon are the AI's semantic call and are left
- *  alone. A no-op when there is no placement evidence, so a colors-only or
- *  evidence-free system is untouched. References in suggestedMerges are remapped
- *  so a renamed role never dangles. */
+/** The on-* text variant implied by the text's own lightness and the surface it
+ *  sits on: a saturated surface → on-brand; a text that contrasts its surface
+ *  (light text on a dark surface, or dark on light) → on-inverse; else plain
+ *  default. This is why a white button label reads as text/on-brand and white card
+ *  text as text/on-inverse — the variant comes from the surface, not the hue. */
+function textVariant(lightness: number, surface: string[]): string {
+  if (surface.includes('brand')) return 'on-brand'
+  if ((lightness > 0.5 && surface.includes('dark')) || (lightness < 0.5 && surface.includes('light'))) return 'on-inverse'
+  return 'default'
+}
+
+/** Conservative role correction. Fixes three hard, model-proof mistakes from where a
+ *  color actually sits, leaving brand/feedback/accent/border/icon to the AI:
+ *  (1) a color painted on TEXT but named background/surface → text, variant by surface;
+ *  (2) a color painted on a BACKGROUND/SURFACE but named text → its structural group;
+ *  (3) a near-white or near-black TEXT color named "muted"/"subtle" (those are
+ *  mid-tone greys) → the right on-* variant for its surface. A no-op when there is no
+ *  placement evidence, so an evidence-free system is untouched; references in
+ *  suggestedMerges are remapped so a renamed role never dangles. */
 export function correctRoles(system: DesignSystem, inventory: Inventory): DesignSystem {
   const rawById = colorIndex(inventory)
   const primByName = new Map(system.colorPrimitives.map((primitive) => [primitive.name, primitive]))
   const used = new Set(system.semanticColors.map((role) => role.name))
   const renames = new Map<string, string>()
 
+  // The dominant surface tags behind a color's text usages, ranked across its ids.
+  const surfaceOf = (fromIds: readonly string[]): string[] => {
+    const tags: string[] = []
+    for (const id of fromIds) {
+      const raw = rawById.get(id)
+      if (raw?.onSurface) tags.push(...raw.onSurface)
+    }
+    return rankTags(tags, 2)
+  }
+
   const semanticColors = system.semanticColors.map((role) => {
     const primitive = primByName.get(role.alias)
     if (!primitive) return role
     const dominant = colorEvidence(primitive.fromIds, rawById).roles[0]
     if (!dominant) return role
-    const group = role.name.split('/')[0]
-    let target: string | null = null
-    if (dominant === 'text' && (group === 'background' || group === 'surface')) target = 'text'
-    else if ((dominant === 'background' || dominant === 'surface') && group === 'text') target = dominant
-    if (!target || target === group) return role
+    const [group, variant = 'default'] = role.name.split('/')
+
+    let next: string | null = null
+    if (dominant === 'text' && (group === 'background' || group === 'surface')) {
+      next = `text/${textVariant(hexToOklch(primitive.value).l, surfaceOf(primitive.fromIds))}`
+    } else if ((dominant === 'background' || dominant === 'surface') && group === 'text') {
+      next = `${dominant}/${GENERIC_SUFFIX.test(variant) ? variant : 'default'}`
+    } else if (group === 'text' && (variant === 'muted' || variant === 'subtle')) {
+      const lightness = hexToOklch(primitive.value).l
+      if (lightness > 0.82 || lightness < 0.18) next = `text/${textVariant(lightness, surfaceOf(primitive.fromIds))}`
+    }
+    if (!next || next === role.name) return role
 
     used.delete(role.name)
-    const suffix = role.name.split('/')[1] ?? 'default'
-    const next = uniqueRoleName(`${target}/${GENERIC_SUFFIX.test(suffix) ? suffix : 'default'}`, used)
-    renames.set(role.name, next)
-    return { ...role, name: next }
+    const renamed = uniqueRoleName(next, used)
+    renames.set(role.name, renamed)
+    return { ...role, name: renamed }
   })
 
   if (renames.size === 0) return system
@@ -175,5 +205,8 @@ export function refineSystem(system: DesignSystem, inventory: Inventory, options
   let tidied = snap ? snapSizesToRamp(system) : roundSizes(system)
   tidied = dropFullyTransparent(tidied)
   if (fixRoles) tidied = correctRoles(tidied, inventory)
+  // Guarantee semantic coverage: give every primitive a role the model skipped, so
+  // EVERY bound layer gets a semantic token (not a bare primitive). Additive only.
+  tidied = normalizeSystem(tidied, inventory)
   return withLocalMergeSuggestions(tidied, inventory)
 }

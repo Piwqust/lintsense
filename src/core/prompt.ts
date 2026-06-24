@@ -28,7 +28,7 @@ export function buildPrompt(
   //   near:"<text>" a label on/next to it ("near:\"Submit\"" → an action surface)
   // The as:/near: hints come from the canvas itself, so they stay reliable even
   // when the layer name is a generic "Rectangle 5".
-  const placementCtx = (names?: string[], roles?: string[], near?: string[]) => {
+  const placementCtx = (names?: string[], roles?: string[], near?: string[], onSurface?: string[]) => {
     const parts: string[] = []
     if (names && names.length)
       parts.push(
@@ -38,6 +38,9 @@ export function buildPrompt(
           .join(' / '),
       )
     if (roles && roles.length) parts.push(`as:${roles.join('/')}`)
+    // on:<surface> is the surface a TEXT color sits on — the decisive signal for
+    // naming on-* text roles (white text on:dark → text/on-inverse).
+    if (onSurface && onSurface.length) parts.push(`on:${onSurface.join('/')}`)
     if (near && near.length) parts.push(`near:"${near[0]}"`)
     return parts.length ? ` | ${parts.join(' · ')}` : ''
   }
@@ -48,7 +51,7 @@ export function buildPrompt(
   const colors = inventory.colors
     .map(
       (c) =>
-        `${c.id} ${c.hex} ${Math.round(c.opacity * 100)} ${c.usage.fill} ${c.usage.stroke} ${c.usage.text}${placementCtx(c.contexts, c.roles, c.nearText)}`,
+        `${c.id} ${c.hex} ${Math.round(c.opacity * 100)} ${c.usage.fill} ${c.usage.stroke} ${c.usage.text}${placementCtx(c.contexts, c.roles, c.nearText, c.onSurface)}`,
     )
     .join('\n')
   const type = inventory.type
@@ -100,7 +103,7 @@ TYPOGRAPHY (lookup axes are internal, never published as Variables or baked into
 
 RULES
 - Use the PLACEMENT column (the last column: the component / layer / frame a token lives in, plus an "as:<job>" structural hint and a "near:<text>" nearby label) to name by PURPOSE, not by value or size. Text: Input/Field/TextArea/Search/Select → body (NOT a heading just because it is large); Button/Tab/Chip/Nav → label; Title/Header/Headline/H2/H3 → heading or title; H1/Hero → display; Caption/Hint/Helper/Footnote/Overline → caption. Color: Button/CTA/Primary/Action → brand; Border/Stroke/Divider → border; Background/Canvas/Overlay → background; Surface/Card/Sheet/Modal → surface; Success/Positive → feedback/success; Error/Danger/Destructive → feedback/danger; Warning/Caution → feedback/warning; Info/Notice → feedback/info; Link → text/link; Disabled/Muted → text/muted; Icon → icon.
-- PREFER the structural hints when the layer name is generic (e.g. "Rectangle 5"). "as:background" → a background/* role; "as:surface" → surface/*; "as:border" → border/*; "as:icon" → icon/*; "as:text" → a text/* role. The "near:" label sharpens intent: near:"Submit"/"Buy now"/"Continue" → an action color (brand/*); near:"Error"/"Failed" → feedback/danger; near:"Online"/"Success" → feedback/success. The same hue can take DIFFERENT roles by placement — a blue used "as:background" is background/*, the same blue "as:icon" next to a label is icon or brand. Decide each by where it actually sits. ABSOLUTE: a color the inventory marks "as:text" is a text/* role — NEVER background or surface; a color "as:background" (or covering a large area) is background/* or surface/* — NEVER text/*.
+- PREFER the structural hints when the layer name is generic (e.g. "Rectangle 5"). "as:background" → a background/* role; "as:surface" → surface/*; "as:border" → border/*; "as:icon" → icon/*; "as:text" → a text/* role. The "near:" label sharpens intent: near:"Submit"/"Buy now"/"Continue" → an action color (brand/*); near:"Error"/"Failed" → feedback/danger; near:"Online"/"Success" → feedback/success. The same hue can take DIFFERENT roles by placement — a blue used "as:background" is background/*, the same blue "as:icon" next to a label is icon or brand. Decide each by where it actually sits. ABSOLUTE: a color the inventory marks "as:text" is a text/* role — NEVER background or surface; a color "as:background" (or covering a large area) is background/* or surface/* — NEVER text/*. Name the text VARIANT from the "on:<surface>" hint (what the text sits on), not from the text's own hue: light text on:dark → text/on-inverse; on:brand → text/on-brand; dark text on:light → text/default. A near-white or near-black text is NEVER text/muted or text/subtle (those are mid-tone, low-emphasis greys) — the SAME white text used across surfaces is ONE token (e.g. text/on-inverse), not a different name each place.
 - Design a SMALL, coherent type scale and map the page ONTO it. Anchor it so the most-used body size is md, build a handful of steps around md, and SNAP each scanned size to the nearest step on the ramp {12,14,16,18,20,24,28,32,40,48} (e.g. 15/16/17 → md=16; 30/31 → 32), listing every source id in that token's fromIds. Aim for ~4-7 sizes total across the whole system; do NOT preserve 1px differences and never emit off-ramp sizes like 15/17/19. PAIR roles to sane sizes: display/heading take the large steps, body sits around md, label/caption take the small steps — never give a label or caption a display size. Never merge across family, weight, italic, case, or decoration (those stay distinct tokens even at the same size).
 - Never put a font-family name in a token NAME. Token names MUST be unique WITHOUT numeric suffixes: if two would collide (same role/size/weight), disambiguate by role or weight (e.g. body/md vs label/md, or body/md vs body/md-semibold) — never "body/md-2".
 - When the placement and the raw value disagree, prefer the placement. In EVERY suggestedMerges.rationale, justify the choice from placement evidence (the as:/near:/name signals), not just the hex or px — say WHY this role/merge fits where the value lives.${rulesLine}
@@ -116,7 +119,7 @@ OPTIONAL FURTHER MERGES (you ALREADY consolidated the base above — list here O
 - Reference ONLY names you defined above. NEVER propose merging across opacity, font family, weight, italic, text case, or decoration — those are distinct styles, not duplicates.${brandLine}
 
 INVENTORY
-COLORS (columns: id hex opacityPct fillCount strokeCount textCount | placement: names · as:<structural job> · near:"<label>")
+COLORS (columns: id hex opacityPct fillCount strokeCount textCount | placement: names · as:<structural job> · on:<surface behind a text> · near:"<label>")
 ${colors}
 
 TYPE (columns: id | family | style | sizePx | usage | placement: names · as:<element>)

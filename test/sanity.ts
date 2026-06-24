@@ -151,6 +151,30 @@ const VALID_REPLY =
     'prompt: forbids naming a text color as background',
     /a text\/\* role/.test(buildPrompt(inv, [])) && /NEVER background or surface/.test(buildPrompt(inv, [])),
   )
+  // Surface context: a text color's row carries on:<surface>, and the rule teaches
+  // naming the on-* text variant from it (the white-text-on-dark fix).
+  const surfacePrompt = buildPrompt(
+    {
+      ...inv,
+      colors: [
+        {
+          id: 'c0',
+          hex: '#ffffff',
+          opacity: 1,
+          usage: { fill: 0, stroke: 0, text: 9 },
+          samples: [],
+          roles: ['text'],
+          onSurface: ['dark', 'brand'],
+        },
+      ],
+    },
+    [],
+  )
+  check('prompt: renders the surface a text sits on', /on:dark\/brand/.test(surfacePrompt))
+  check(
+    'prompt: teaches on-* text role naming from the surface',
+    /text\/on-inverse/.test(buildPrompt(inv, [])) && /text\/on-brand/.test(buildPrompt(inv, [])),
+  )
 
   const normalized = normalizeSystem({
     colorPrimitives: [

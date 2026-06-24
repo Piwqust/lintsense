@@ -169,6 +169,54 @@ export function runV3RefineChecks(check: (name: string, cond: boolean, detail?: 
     correctRoles(system(), inventory).semanticColors.some((s) => s.name === 'surface/subtle'),
   )
 
+  // --- text variant from the surface (the white-text-named-muted bug) --------
+  const whiteText: DesignSystem = {
+    colorPrimitives: [{ name: 'neutral/0', value: '#ffffff', fromIds: ['w1', 'w2'] }],
+    semanticColors: [{ name: 'text/muted', alias: 'neutral/0' }],
+    fontFamilies: [],
+    fontWeights: [],
+    fontSizes: [],
+    textTokens: [],
+  }
+  const onDark: Inventory = {
+    meta: { pageName: 'Demo', nodesScanned: 2, scope: 'page' },
+    colors: [
+      { id: 'w1', hex: '#ffffff', opacity: 1, usage: { fill: 0, stroke: 0, text: 6 }, samples: [], roles: ['text'], onSurface: ['dark'] },
+      { id: 'w2', hex: '#ffffff', opacity: 1, usage: { fill: 0, stroke: 0, text: 4 }, samples: [], roles: ['text'], onSurface: ['dark'] },
+    ],
+    type: [],
+  }
+  check(
+    'v3 refine: white text mislabeled muted becomes on-inverse on a dark surface',
+    correctRoles(whiteText, onDark).semanticColors[0].name === 'text/on-inverse',
+  )
+  const onBrand: Inventory = { ...onDark, colors: onDark.colors.map((c) => ({ ...c, onSurface: ['dark', 'brand'] })) }
+  check(
+    'v3 refine: white text on a brand surface becomes on-brand',
+    correctRoles(whiteText, onBrand).semanticColors[0].name === 'text/on-brand',
+  )
+
+  // A genuine mid-tone muted grey text is NOT extreme lightness, so it is kept.
+  const greyText: DesignSystem = {
+    colorPrimitives: [{ name: 'neutral/500', value: '#808080', fromIds: ['g1'] }],
+    semanticColors: [{ name: 'text/muted', alias: 'neutral/500' }],
+    fontFamilies: [],
+    fontWeights: [],
+    fontSizes: [],
+    textTokens: [],
+  }
+  const greyInv: Inventory = {
+    meta: { pageName: 'Demo', nodesScanned: 1, scope: 'page' },
+    colors: [
+      { id: 'g1', hex: '#808080', opacity: 1, usage: { fill: 0, stroke: 0, text: 5 }, samples: [], roles: ['text'], onSurface: ['light'] },
+    ],
+    type: [],
+  }
+  check(
+    'v3 refine: a genuine mid-tone muted grey text is left untouched',
+    correctRoles(greyText, greyInv).semanticColors[0].name === 'text/muted',
+  )
+
   // --- flags gate both passes ------------------------------------------------
   const offRamp = (): DesignSystem => ({
     ...base,
@@ -182,5 +230,24 @@ export function runV3RefineChecks(check: (name: string, cond: boolean, detail?: 
   check(
     'v3 refine: snapSizes:true snaps them onto the ramp',
     refineSystem(offRamp(), inventory, { snapSizes: true, correctRoles: false }).textTokens[0].fontSize === 16,
+  )
+
+  // Semantic coverage: a primitive the model gave NO role gets one after refine, so
+  // every bound layer can reach a semantic token (not a bare primitive).
+  const uncovered: DesignSystem = {
+    colorPrimitives: [
+      { name: 'neutral/0', value: '#ffffff', fromIds: [] },
+      { name: 'blue/500', value: '#2d6cdf', fromIds: [] },
+    ],
+    semanticColors: [{ name: 'brand/primary', alias: 'blue/500' }], // neutral/0 has no role
+    fontFamilies: [],
+    fontWeights: [],
+    fontSizes: [],
+    textTokens: [],
+  }
+  const fullyCovered = refineSystem(uncovered, inventory)
+  check(
+    'v3 refine: every primitive has a semantic role after refine',
+    fullyCovered.colorPrimitives.every((p) => fullyCovered.semanticColors.some((s) => s.alias === p.name)),
   )
 }

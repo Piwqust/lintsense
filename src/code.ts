@@ -12,8 +12,10 @@ const MIN_W = 360
 const MIN_H = 480
 let scanGeneration = 0
 
-// Fixed dark theme — no themeColors (the UI ships its own palette).
-figma.showUI(__html__, { width: 420, height: 640 })
+// Bind the UI to Figma's live theme: themeColors injects the canonical
+// --figma-color-* variables (and swaps them on theme change) so the panel matches
+// the editor's light/dark exactly — the Figma UI3 look, sourced from Figma itself.
+figma.showUI(__html__, { width: 420, height: 640, themeColors: true })
 
 function post(message: PluginToUI): void {
   figma.ui.postMessage(message)
